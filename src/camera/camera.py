@@ -41,22 +41,36 @@ def main():
 
             for hand_landmarks in results.hand_landmarks:
 
-                wrist = hand_landmarks[12]
-                wave_detected = wave_detector.update(
-                     wrist.x, timestamp_ms / 1000.0
-                )
-                
-                if wave_detected:
-                     print("Wave detected!")
-                     cv2.putText(
+                if is_palm_open(hand_landmarks):
+                    cv2.putText(
                         frame,
-                        "WAVE DETECTED!",
-                        (30, 50),
+                        "PALM OPEN",
+                        (30, 100),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         1,
                         (0, 255, 0),
                         2,
                     )
+                    wrist = hand_landmarks[12]
+                    wave_detected = wave_detector.update(
+                        wrist.x, timestamp_ms / 1000.0
+                    )
+                    
+                    if wave_detected:
+                        print("Wave detected!")
+                        cv2.putText(
+                            frame,
+                            "WAVE DETECTED!",
+                            (30, 50),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            1,
+                            (0, 255, 0),
+                            2,
+                        )
+
+                else:
+            # Don't combine old movement with a later open-palm gesture.
+                    wave_detector.positions.clear()
 
                 
                 for landmark in hand_landmarks:
