@@ -51,9 +51,9 @@ def main():
                         (0, 255, 0),
                         2,
                     )
-                    wrist = hand_landmarks[12]
+                    middle_finger = hand_landmarks[12]
                     wave_detected = wave_detector.update(
-                        wrist.x, timestamp_ms / 1000.0
+                        middle_finger.x, middle_finger.y, timestamp_ms / 1000.0
                     )
                     
                     if wave_detected:

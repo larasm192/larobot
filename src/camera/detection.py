@@ -13,7 +13,7 @@ class HandDetector:
                 model_asset_path="models/hand_landmarker.task"
             ),
             running_mode=VisionRunningMode.VIDEO,
-            num_hands=2,
+            num_hands=1,
         )
 
         self.landmarker = HandLandmarker.create_from_options(options)
