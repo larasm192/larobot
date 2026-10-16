@@ -1,13 +1,14 @@
-'''Camera module for hand tracking and gesture recognition.'''
+"""Camera module for hand tracking and gesture recognition."""
 
 import time
 import cv2
-from .wave_detector import WaveDetector
-from .gestures import is_palm_open
-from .detection import HandDetector
+from camera.wave_detector import WaveDetector
+from camera.gestures import is_palm_open
+from camera.detection import HandDetector
+
 
 def main():
-    '''Main function to run the hand tracking and gesture recognition.'''
+    """Main function to run the hand tracking and gesture recognition."""
     camera = cv2.VideoCapture(0)
     detector = HandDetector()
     wave_detector = WaveDetector()
@@ -30,9 +31,7 @@ def main():
             frame = cv2.flip(frame, 1)
 
             # MediaPipe VIDEO mode needs a timestamp in milliseconds
-            timestamp_ms = int(
-                (time.monotonic() - start_time) * 1000
-            )
+            timestamp_ms = int((time.monotonic() - start_time) * 1000)
 
             # Detect hands
             results = detector.detect(frame, timestamp_ms)
@@ -57,7 +56,7 @@ def main():
                     wave_detected = wave_detector.update(
                         middle_finger.x, middle_finger.y, timestamp_ms / 1000.0
                     )
-                    
+
                     if wave_detected:
                         print("Wave detected!")
                         cv2.putText(
@@ -71,10 +70,9 @@ def main():
                         )
 
                 else:
-            # Don't combine old movement with a later open-palm gesture.
+                    # Don't combine old movement with a later open-palm gesture.
                     wave_detector.positions.clear()
 
-                
                 for landmark in hand_landmarks:
                     x = int(landmark.x * width)
                     y = int(landmark.y * height)
