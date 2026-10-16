@@ -1,18 +1,21 @@
 import time
 import cv2
 from detection import HandDetector
+from wave_detector import WaveDetector
+from gestures import is_palm_open
 
 
 def main():
     camera = cv2.VideoCapture(0)
     detector = HandDetector()
+    wave_detector = WaveDetector()
     start_time = time.monotonic()
 
     try:
         if not camera.isOpened():
             raise RuntimeError("Could not open camera")
 
-        print("GROOVE hand tracking started! Press Q to quit.")
+        print("Larobot hand tracking started! Press Q to quit.")
 
         while True:
             success, frame = camera.read()
@@ -37,6 +40,25 @@ def main():
             height, width, _ = frame.shape
 
             for hand_landmarks in results.hand_landmarks:
+
+                wrist = hand_landmarks[12]
+                wave_detected = wave_detector.update(
+                     wrist.x, timestamp_ms / 1000.0
+                )
+                
+                if wave_detected:
+                     print("Wave detected!")
+                     cv2.putText(
+                        frame,
+                        "WAVE DETECTED!",
+                        (30, 50),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        1,
+                        (0, 255, 0),
+                        2,
+                    )
+
+                
                 for landmark in hand_landmarks:
                     x = int(landmark.x * width)
                     y = int(landmark.y * height)
@@ -49,7 +71,7 @@ def main():
                         -1,
                     )
 
-            cv2.imshow("GROOVE Hand Tracking", frame)
+            cv2.imshow("Larobot Hand Tracking", frame)
 
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
