@@ -1,11 +1,13 @@
+'''Camera module for hand tracking and gesture recognition.'''
+
 import time
 import cv2
-from detection import HandDetector
-from wave_detector import WaveDetector
-from gestures import is_palm_open
-
+from .wave_detector import WaveDetector
+from .gestures import is_palm_open
+from .detection import HandDetector
 
 def main():
+    '''Main function to run the hand tracking and gesture recognition.'''
     camera = cv2.VideoCapture(0)
     detector = HandDetector()
     wave_detector = WaveDetector()

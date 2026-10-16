@@ -1,3 +1,5 @@
+"""Gesture recognition module for hand tracking."""
+
 import math
 
 
@@ -8,25 +10,25 @@ def pythagoras(point_a, point_b):
         point_a.y - point_b.y,
     )
 
+
 def is_palm_open(hand_landmarks):
     """Estimate whether the palm is open using finger geometry."""
     # MCP, DIP and TIP landmark indices.
     fingers = [
-        (5, 7, 8),    # Index
+        (5, 7, 8),  # Index
         (9, 11, 12),  # Middle
-        (13, 15, 16), # Ring
-        (17, 19, 20), # Pinky
+        (13, 15, 16),  # Ring
+        (17, 19, 20),  # Pinky
     ]
 
     # Thumb should be spread away from palm
-    thumb_spread = (
-        pythagoras(hand_landmarks[4], hand_landmarks[17]) > pythagoras(hand_landmarks[5], hand_landmarks[17])
+    thumb_spread = pythagoras(hand_landmarks[4], hand_landmarks[17]) > pythagoras(
+        hand_landmarks[5], hand_landmarks[17]
     )
 
     extended_fingers = 0
 
     finger_names = ["Index", "Middle", "Ring", "Pinky"]
-
 
     for (mcp_idx, dip_idx, tip_idx), name in zip(fingers, finger_names):
         mcp = hand_landmarks[mcp_idx]
@@ -53,13 +55,15 @@ def is_palm_open(hand_landmarks):
 
         # If the distance from MCP to fingertip is greater than the distance from MCP to DIP,
         # we consider the finger to be extended.
-        if mcp_to_tip > mcp_to_dip and tip.y < dip.y:  # Ensure the finger is pointing upwards
+        if (
+            mcp_to_tip > mcp_to_dip and tip.y < dip.y
+        ):  # Ensure the finger is pointing upwards
             extended_fingers += 1
 
         print(
-        f"Extended fingers: {extended_fingers}/4 | "
-        f"Thumb spread: {thumb_spread} | "
-        f"Palm open: {extended_fingers == 4 and thumb_spread}"
-    )
+            f"Extended fingers: {extended_fingers}/4 | "
+            f"Thumb spread: {thumb_spread} | "
+            f"Palm open: {extended_fingers == 4 and thumb_spread}"
+        )
 
     return extended_fingers >= 4 and thumb_spread
