@@ -6,6 +6,15 @@
 const char* ssid = "VM6822625";
 const char* password = "W7psppuAthhy5fpb";
 
+// ---- Static IP configuration ----
+// Pick an address outside your router's DHCP range so it never gets
+// handed out to another device. Adjust these to match your network.
+IPAddress local_IP(192, 168, 0, 62);   // the fixed IP you want the camera to use
+IPAddress gateway(192, 168, 0, 1);     // your router's IP (usually ends in .1)
+IPAddress subnet(255, 255, 255, 0);
+IPAddress primaryDNS(192, 168, 0, 1);  // can just match the gateway
+IPAddress secondaryDNS(0, 0, 0, 0);
+
 void startCameraServer();
 
 // AI Thinker ESP32-CAM pin configuration
@@ -80,6 +89,11 @@ void setup() {
     }
 
     Serial.printf("PSRAM found: %d, free: %u\n", psramFound(), ESP.getFreePsram());
+
+    // Apply static IP config BEFORE WiFi.begin()
+    if (!WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS)) {
+        Serial.println("Static IP configuration failed!");
+    }
 
     WiFi.begin(ssid, password);
 

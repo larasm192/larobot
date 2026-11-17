@@ -44,14 +44,14 @@ def is_palm_open(hand_landmarks):
 
         is_extended = distance_check and vertical_check
 
-        print(
-            f"{name}: "
-            f"MCP-tip={mcp_to_tip:.3f}, "
-            f"MCP-DIP={mcp_to_dip:.3f}, "
-            f"distance={distance_check}, "
-            f"vertical={vertical_check}, "
-            f"extended={is_extended}"
-        )
+        # print(
+        #     f"{name}: "
+        #     f"MCP-tip={mcp_to_tip:.3f}, "
+        #     f"MCP-DIP={mcp_to_dip:.3f}, "
+        #     f"distance={distance_check}, "
+        #     f"vertical={vertical_check}, "
+        #     f"extended={is_extended}"
+        # )
 
         # If the distance from MCP to fingertip is greater than the distance from MCP to DIP,
         # we consider the finger to be extended.
@@ -60,10 +60,10 @@ def is_palm_open(hand_landmarks):
         ):  # Ensure the finger is pointing upwards
             extended_fingers += 1
 
-        print(
-            f"Extended fingers: {extended_fingers}/4 | "
-            f"Thumb spread: {thumb_spread} | "
-            f"Palm open: {extended_fingers == 4 and thumb_spread}"
-        )
+        # print(
+        #     f"Extended fingers: {extended_fingers}/4 | "
+        #     f"Thumb spread: {thumb_spread} | "
+        #     f"Palm open: {extended_fingers == 4 and thumb_spread}"
+        # )
 
     return extended_fingers >= 4 and thumb_spread
