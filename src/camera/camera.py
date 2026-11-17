@@ -23,7 +23,7 @@ class ESP32Stream:
         while self.running:
             try:
                 print(f"Connecting to {self.url}...")
-                stream = requests.get(self.url, stream=True, timeout=(5, 10))
+                stream = requests.get(self.url, stream=True, timeout=(5, 25))
                 print(f"Connected, status: {stream.status_code}")
                 self._opened = True
                 frame_count = 0
