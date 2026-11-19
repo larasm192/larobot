@@ -1,88 +1,127 @@
 """Camera module for hand tracking and gesture recognition."""
 
+import socket
+import threading
 import time
+from urllib.parse import urlparse
+
 import cv2
+import numpy as np
+
 from .wave_detector import WaveDetector
 from .gestures import is_palm_open
 from .detection import HandDetector
-import requests
-import numpy as np
-import threading
+
+PROCESS_EVERY_N = 2
+
 
 class ESP32Stream:
+    """Reads MJPEG frames from the ESP32 /stream endpoint on a background
+    thread, always keeping only the newest frame available via read()."""
+
     def __init__(self, url="http://192.168.0.62/stream"):
         self.url = url
         self.frame = None
-        self.frame_id = 0  # increments every time a NEW frame is decoded
+        self.frame_id = 0
+        self._jpg = None
+        self._decoded_id = -1
         self.lock = threading.Lock()
         self.running = True
-        self._opened = False
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _reader(self):
+        import http.client
+
+        parsed = urlparse(self.url)
+        host = parsed.hostname
+        port = parsed.port or 80
+        path = parsed.path or "/"
+        if parsed.query:
+            path += f"?{parsed.query}"
+
         while self.running:
+            conn = None
             try:
                 print(f"Connecting to {self.url}...")
-                stream = requests.get(self.url, stream=True, timeout=(5, 25))
-                print(f"Connected, status: {stream.status_code}")
-                self._opened = True
-                frame_count = 0
-                raw = stream.raw
-                buf = b""
+                conn = http.client.HTTPConnection(host, port, timeout=10)
+                conn.connect()
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+                conn.request("GET", path, headers={"Connection": "close"})
+                resp = conn.getresponse()
+                print(f"Connected, status: {resp.status}")
+
+                buf = bytearray()
 
                 while self.running:
-                    # Read until we have a full header block (ends in \r\n\r\n)
+                    # Read until end of multipart header
                     while b"\r\n\r\n" not in buf:
-                        chunk = raw.read(1024)
+                        chunk = resp.read1(16384)
                         if not chunk:
                             raise ConnectionError("Stream ended")
-                        buf += chunk
+                        buf.extend(chunk)
 
-                    header_end = buf.find(b"\r\n\r\n")
-                    header_text = buf[:header_end].decode(errors="ignore")
-                    buf = buf[header_end + 4:]
+                    hdr_end = buf.find(b"\r\n\r\n")
+                    header_bytes = bytes(buf[:hdr_end])
+                    del buf[:hdr_end + 4]
 
-                    # Extract Content-Length from header
                     content_length = None
-                    for line in header_text.split("\r\n"):
-                        if line.lower().startswith("content-length:"):
-                            content_length = int(line.split(":")[1].strip())
+                    for line in header_bytes.split(b"\r\n"):
+                        if line.lower().startswith(b"content-length:"):
+                            try:
+                                content_length = int(line.split(b":", 1)[1].strip())
+                            except ValueError:
+                                content_length = None
 
                     if content_length is None:
-                        continue  # malformed part, skip and resync
+                        continue
 
-                    # Read exactly content_length bytes for the JPEG
                     while len(buf) < content_length:
-                        chunk = raw.read(1024)
+                        chunk = resp.read1(16384)
                         if not chunk:
                             raise ConnectionError("Stream ended")
-                        buf += chunk
+                        buf.extend(chunk)
 
-                    jpg = buf[:content_length]
-                    buf = buf[content_length:]
+                    jpg = bytes(buf[:content_length])
+                    del buf[:content_length]
 
-                    img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if img is not None:
-                        with self.lock:
-                            self.frame = img
-                            self.frame_id += 1
-                        frame_count += 1
-                        if frame_count % 30 == 0 or frame_count == 1:
-                            print(f"Decoded frame #{frame_count}")
+                    with self.lock:
+                        self._jpg = jpg
+                        self.frame_id += 1
 
             except Exception as e:
+                if not self.running:
+                    break
                 print(f"Stream error: {e} -- reconnecting in 1s")
                 time.sleep(1)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
 
     def read(self):
-        """Returns the latest frame, same frame_id as last time if nothing new."""
+        """Decodes the latest received JPEG. Returns (success, frame, frame_id)."""
         with self.lock:
-            if self.frame is None:
-                return False, None, self.frame_id
-            return True, self.frame.copy(), self.frame_id
+            jpg = self._jpg
+            fid = self.frame_id
+
+        if jpg is None:
+            return False, None, fid
+
+        if fid != self._decoded_id or self.frame is None:
+            img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is not None:
+                self.frame = img
+                self._decoded_id = fid
+            elif self.frame is None:
+                return False, None, fid
+
+        return True, self.frame.copy(), self._decoded_id
 
     def isOpened(self):
-        return True
+        return self.running
 
     def release(self):
         self.running = False
@@ -92,15 +131,25 @@ def main():
     """Main function to run the hand tracking and gesture recognition."""
     camera = ESP32Stream("http://192.168.0.62/stream")
     print("Waiting for stream to connect...")
-    for _ in range(30):  # up to ~15 seconds
-        if camera.frame is not None:
+    for _ in range(30):
+        if camera.frame_id > 0:
             break
         time.sleep(0.5)
-    print("isOpened:", camera.isOpened())
+
     detector = HandDetector()
     wave_detector = WaveDetector()
     start_time = time.monotonic()
     last_frame_id = -1
+    new_frame_counter = 0
+
+    # Cache the last drawn overlay so frames where inference is skipped still
+    # show landmarks/text instead of flickering back to a bare frame.
+    last_hand_landmarks_list = []
+    last_wave_text = False
+
+    fps_counter = 0
+    fps_timer = time.monotonic()
+    fps = 0.0
 
     try:
         if not camera.isOpened():
@@ -112,78 +161,61 @@ def main():
             success, frame, frame_id = camera.read()
 
             if not success:
-                print("Waiting for camera frame...")
-                time.sleep(0.5)
-                continue  # retry instead of break
+                time.sleep(0.05)
+                continue
 
             if frame_id == last_frame_id:
-                # No new frame yet -- skip reprocessing the same image.
-                # Still service the window/keyboard so the UI stays responsive.
+                # No new frame yet -- still service the window so it stays responsive.
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
                 time.sleep(0.005)
                 continue
             last_frame_id = frame_id
+            new_frame_counter += 1
 
-            # Mirror the webcam image
-            frame = cv2.flip(frame, 1)
-
-            # MediaPipe VIDEO mode needs a timestamp in milliseconds
+            frame = cv2.flip(frame, 1)  # mirror
             timestamp_ms = int((time.monotonic() - start_time) * 1000)
 
-            # Detect hands
-            results = detector.detect(frame, timestamp_ms)
+            if new_frame_counter % PROCESS_EVERY_N == 0:
+                results = detector.detect(frame, timestamp_ms)
+                last_hand_landmarks_list = results.hand_landmarks
+                last_wave_text = False
 
-            # Draw a green dot at each detected landmark
+                for hand_landmarks in last_hand_landmarks_list:
+                    if is_palm_open(hand_landmarks):
+                        middle_finger = hand_landmarks[12]
+                        if wave_detector.update(
+                            middle_finger.x, middle_finger.y, timestamp_ms / 1000.0
+                        ):
+                            print("Wave detected!")
+                            last_wave_text = True
+                    else:
+                        wave_detector.positions.clear()
+
+            # Draw overlay using the most recent inference result
             height, width, _ = frame.shape
-
-            for hand_landmarks in results.hand_landmarks:
-
+            for hand_landmarks in last_hand_landmarks_list:
                 if is_palm_open(hand_landmarks):
-                    cv2.putText(
-                        frame,
-                        "PALM OPEN",
-                        (30, 100),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        1,
-                        (0, 255, 0),
-                        2,
-                    )
-                    middle_finger = hand_landmarks[12]
-                    wave_detected = wave_detector.update(
-                        middle_finger.x, middle_finger.y, timestamp_ms / 1000.0
-                    )
-
-                    if wave_detected:
-                        print("Wave detected!")
-                        cv2.putText(
-                            frame,
-                            "WAVE DETECTED!",
-                            (30, 50),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            1,
-                            (0, 255, 0),
-                            2,
-                        )
-
-                else:
-                    # Don't combine old movement with a later open-palm gesture.
-                    wave_detector.positions.clear()
-
+                    cv2.putText(frame, "PALM OPEN", (30, 100),
+                                cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
                 for landmark in hand_landmarks:
-                    x = int(landmark.x * width)
-                    y = int(landmark.y * height)
+                    x, y = int(landmark.x * width), int(landmark.y * height)
+                    cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
 
-                    cv2.circle(
-                        frame,
-                        (x, y),
-                        5,
-                        (0, 255, 0),
-                        -1,
-                    )
+            if last_wave_text:
+                cv2.putText(frame, "WAVE DETECTED!", (30, 50),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+
+            fps_counter += 1
+            now = time.monotonic()
+            if now - fps_timer >= 1.0:
+                fps = fps_counter / (now - fps_timer)
+                fps_counter = 0
+                fps_timer = now
+            cv2.putText(frame, f"FPS: {fps:.1f}", (width - 150, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
             cv2.imshow("Larobot Hand Tracking", frame)
-
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
 
