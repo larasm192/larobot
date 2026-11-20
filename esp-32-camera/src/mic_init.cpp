@@ -1,18 +1,26 @@
 #include "mic_init.h"
 #include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
 #include <driver/i2s.h>
+#include <math.h>
 
-#define I2S_SCK   42   // BCLK
-#define I2S_WS    40   // LRCLK / WS
-#define I2S_SD    41   // DOUT from mic
+#define I2S_SCK   42   
+#define I2S_WS    40   
+#define I2S_SD    41   
 
 #define I2S_PORT        I2S_NUM_0
 #define I2S_SAMPLE_RATE 16000
 #define I2S_BUFFER_LEN  512
 
-static int32_t micBuffer[I2S_BUFFER_LEN];
+// ---- UDP audio streaming target ----
+static const char *PC_IP = "192.168.0.147"; 
+static const uint16_t PC_PORT = 9999; // must match the port used by the PC-side audio receiver
 
-// test to remove
+static WiFiUDP udp;
+static int32_t micBuffer[I2S_BUFFER_LEN];
+static int16_t udpBuffer[I2S_BUFFER_LEN];  // downconverted 16-bit samples for sending
+
 static void micTask(void *pvParameters) {
     size_t bytes_read = 0;
 
@@ -29,11 +37,28 @@ static void micTask(void *pvParameters) {
             // INMP441 sends 24-bit audio left-aligned in a 32-bit I2S word
             int32_t sample = micBuffer[i] >> 8;
             sum += (double)sample * sample;
+
+            // Downconvert 24-bit sample to 16-bit for a smaller UDP payload
+            int32_t clamped = sample >> 8;  // roughly scale 24-bit -> 16-bit range
+            if (clamped > 32767) clamped = 32767;
+            if (clamped < -32768) clamped = -32768;
+            udpBuffer[i] = (int16_t)clamped;
         }
 
         double rms = sqrt(sum / samples_read);
-        Serial.printf("Mic RMS: %.2f\n", rms);
-        delay(100);  // don't spam the serial output too much
+        // Keep a low-rate local print for sanity checking without flooding Serial
+        static uint32_t lastPrint = 0;
+        if (millis() - lastPrint > 500) {
+            Serial.printf("Mic RMS: %.2f\n", rms);
+            lastPrint = millis();
+        }
+
+        // Fire-and-forget UDP send -- no handshake, no retry. A dropped
+        // packet just means a tiny gap in audio, same philosophy as the
+        // camera's "always use the latest frame" approach.
+        udp.beginPacket(PC_IP, PC_PORT);
+        udp.write((const uint8_t *)udpBuffer, samples_read * sizeof(int16_t));
+        udp.endPacket();
     }
 }
 
