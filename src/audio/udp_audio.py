@@ -26,14 +26,26 @@ class AudioRingBuffer:
                 self._buffer[-n:] = chunk
             self.samples_written += n
 
+    
     def snapshot(self, seconds):
+        """Return the most recent requested number of seconds of audio."""
+
         with self._lock:
-            available_seconds = min(self.samples_written / SAMPLE_RATE, seconds)
-            valid_samples = min(self.samples_written, self._max_samples)
-            if valid_samples:
+            requested_samples = int(seconds * SAMPLE_RATE)
+
+            valid_samples = min(
+                self.samples_written,
+                self._max_samples,
+                requested_samples,
+            )
+
+            available_seconds = valid_samples / SAMPLE_RATE
+
+            if valid_samples > 0:
                 audio = self._buffer[-valid_samples:].copy()
             else:
                 audio = np.empty(0, dtype=np.float32)
+
             return available_seconds, audio
 
     def reset(self):
