@@ -48,6 +48,30 @@ class AudioRingBuffer:
 
             return available_seconds, audio
 
+    def snapshot_with_position(self, seconds):
+        """Return recent audio and its position in the full stream."""
+
+        with self._lock:
+            requested_samples = int(seconds * SAMPLE_RATE)
+
+            valid_samples = min(
+                self.samples_written,
+                self._max_samples,
+                requested_samples,
+            )
+
+            end_sample = self.samples_written
+            available_seconds = valid_samples / SAMPLE_RATE
+
+            if valid_samples > 0:
+                audio = self._buffer[-valid_samples:].copy()
+            else:
+                audio = np.empty(0, dtype=np.float32)
+
+            start_sample = end_sample - valid_samples
+
+            return available_seconds, audio, start_sample
+
     def reset(self):
         with self._lock:
             self._buffer.fill(0)

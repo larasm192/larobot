@@ -10,21 +10,40 @@ import librosa
 import numpy as np
 from essentia.standard import TempoCNN
 
+import threading
+import re
+from collections import deque
+
+from faster_whisper import WhisperModel
+
 from .key_config import SAMPLE_RATE, UDP_PORT
 from .udp_audio import AudioRingBuffer, UDPAudioReceiver
+
+import queue
+
+from .emotion_decider import (
+    EmotionDecider,
+    load_emotion_classifier,
+)
 
 
 # Configuration
 BUFFER_SECONDS = 12
+AUDIO_BUFFER_SECONDS = 30
+TRANSCRIPTION_WINDOW_SECONDS = 20
+TRANSCRIPTION_INTERVAL_SECONDS = 15
 FEATURE_WINDOW_SECONDS = 1
 FEATURE_UPDATE_INTERVAL = 0.25
 TEMPO_UPDATE_INTERVAL = 2
-MIN_RMS = 0.005
+MIN_RMS = 0.002
 
 OUTPUT_FILE = Path("audio_features.csv")
 
-audio_buffer = AudioRingBuffer(SAMPLE_RATE * BUFFER_SECONDS)
+audio_buffer = AudioRingBuffer(
+    SAMPLE_RATE * AUDIO_BUFFER_SECONDS
+)
 
+lyrics_queue = queue.Queue()
 
 def calculate_features(samples):
     """Calculate short-window acoustic features."""
@@ -78,6 +97,210 @@ def estimate_tempo(samples, tempo_cnn):
     return float(global_bpm), confidence
 
 
+def normalise_text(text):
+    """Normalise text to help identify repeated transcription segments."""
+
+    return re.sub(
+        r"[^a-z0-9 ]",
+        "",
+        text.lower(),
+    ).strip()
+
+
+def transcription_worker(audio_buffer, whisper_model, stop_event, lyrics_queue):
+    """Continuously transcribe overlapping chunks from the shared buffer."""
+
+    last_window_end_sample = 0
+    last_emitted_end_sample = 0
+
+    recent_text = deque(maxlen=20)
+    window_samples = TRANSCRIPTION_WINDOW_SECONDS * SAMPLE_RATE
+    interval_samples = TRANSCRIPTION_INTERVAL_SECONDS * SAMPLE_RATE
+
+    print("Whisper transcription worker started!")
+
+    while not stop_event.is_set():
+
+        available, audio, start_sample = (
+            audio_buffer.snapshot_with_position(
+                TRANSCRIPTION_WINDOW_SECONDS
+            )
+        )
+
+        end_sample = start_sample + len(audio)
+
+        # Wait until the first complete window is available.
+        if available < TRANSCRIPTION_WINDOW_SECONDS:
+            stop_event.wait(0.25)
+            continue
+
+        # Only process a new window after the required stream interval.
+        if (
+            last_window_end_sample != 0
+            and end_sample - last_window_end_sample < interval_samples
+        ):
+            stop_event.wait(0.25)
+            continue
+
+        last_window_end_sample = end_sample
+
+        print("\n[Whisper] Transcribing audio...")
+
+        try:
+            # Validate incoming audio.
+            audio = np.asarray(audio, dtype=np.float32)
+
+            if not np.isfinite(audio).all():
+                print("[Whisper] Invalid audio samples detected. Skipping.")
+                stop_event.wait(0.25)
+                continue
+
+            input_rms = float(np.sqrt(np.mean(audio ** 2)))
+            peak = float(np.max(np.abs(audio)))
+
+            print(
+                f"[Whisper] Input RMS: {input_rms:.5f} | "
+                f"Peak: {peak:.5f}"
+            )
+
+            # Normalise audio for Whisper.
+            TARGET_RMS = 0.05
+            MAX_GAIN = 8.0
+            MIN_INPUT_RMS = 0.0005
+
+            if input_rms < MIN_INPUT_RMS:
+                print("[Whisper] Audio too quiet. Skipping.")
+                stop_event.wait(0.25)
+                continue
+
+            gain = min(TARGET_RMS / input_rms, MAX_GAIN)
+
+            audio_for_whisper = audio * gain
+
+            # Prevent clipping.
+            audio_for_whisper = np.clip(
+                audio_for_whisper,
+                -1.0,
+                1.0,
+            )
+
+            audio_for_whisper = np.ascontiguousarray(
+                audio_for_whisper,
+                dtype=np.float32,
+            )
+
+            normalised_rms = float(
+                np.sqrt(np.mean(audio_for_whisper ** 2))
+            )
+
+            print(
+                f"[Whisper] Normalised RMS: {normalised_rms:.5f} | "
+                f"Gain: {gain:.2f}x"
+            )
+
+            print(
+                f"[Whisper] RMS: {input_rms:.5f} | "
+                f"Gain: {gain:.2f}x"
+            )
+
+            print(
+                f"[Whisper Debug] Shape: {audio_for_whisper.shape} | "
+                f"Dtype: {audio_for_whisper.dtype} | "
+                f"Min: {audio_for_whisper.min():.5f} | "
+                f"Max: {audio_for_whisper.max():.5f} | "
+                f"Finite: {np.isfinite(audio_for_whisper).all()}"
+            )
+
+            segments, info = whisper_model.transcribe(
+                audio_for_whisper,
+                language="en",
+                beam_size=5,
+                condition_on_previous_text=False,
+                vad_filter=False,
+            )
+
+            # faster-whisper generates segments lazily.
+            segments = list(segments)
+
+            for segment in segments:
+                absolute_start = (
+                    start_sample / SAMPLE_RATE
+                    + segment.start
+                )
+
+                absolute_end = (
+                    start_sample / SAMPLE_RATE
+                    + segment.end
+                )
+
+                end_sample_absolute = int(
+                    absolute_end * SAMPLE_RATE
+                )
+
+                text = segment.text.strip()
+                normalised = normalise_text(text)
+
+                if not normalised:
+                    continue
+
+                # Skip segments already covered by an earlier window.
+                if end_sample_absolute <= last_emitted_end_sample:
+                    continue
+
+                # Additional protection against repeated text.
+                if normalised in recent_text:
+                    continue
+
+                recent_text.append(normalised)
+                last_emitted_end_sample = end_sample_absolute
+
+                lyrics_queue.put({
+                    "start": absolute_start,
+                    "end": absolute_end,
+                    "text": text,
+                })
+
+                print(
+                    f"[Lyrics {absolute_start:.1f}s - "
+                    f"{absolute_end:.1f}s] {text}"
+                )
+                
+                print(
+                    f"[Whisper Debug] {segment.text.strip()} | "
+                    f"No speech: {segment.no_speech_prob:.3f} | "
+                    f"Log prob: {segment.avg_logprob:.3f} | "
+                    f"Compression: {segment.compression_ratio:.3f}"
+                )
+
+        except Exception as error:
+            print(f"[Whisper] Transcription error: {error}")
+
+    print("Whisper transcription worker stopped.")
+
+def emotion_worker(lyrics_queue, emotion_decider, stop_event):
+    """Process incoming lyrics and classify their emotional content."""
+
+    print("Emotion worker started!")
+
+    while not stop_event.is_set():
+
+        try:
+            segment = lyrics_queue.get(timeout=0.25)
+
+        except queue.Empty:
+            continue
+
+        try:
+            emotion_decider.add_segment(segment)
+
+        except Exception as error:
+            print(f"[Emotion] Analysis error: {error}")
+
+        finally:
+            lyrics_queue.task_done()
+
+    print("Emotion worker stopped.")
+
 
 def main():
     receiver = UDPAudioReceiver(
@@ -95,6 +318,45 @@ def main():
     tempo_cnn = TempoCNN(
         graphFilename=str(model_path)
     )
+
+    print("Loading Whisper model...")
+    
+    whisper_model = WhisperModel(
+        "small",
+        device="cpu",
+        compute_type="int8",
+    )
+
+    print("Whisper loaded!")
+
+    emotion_classifier = load_emotion_classifier()
+    emotion_decider = EmotionDecider(emotion_classifier)
+
+    stop_event = threading.Event()
+
+    transcription_thread = threading.Thread(
+        target=transcription_worker,
+        args=(
+            audio_buffer,
+            whisper_model,
+            stop_event,
+            lyrics_queue,
+        ),
+        daemon=True,
+    )
+
+    emotion_thread = threading.Thread(
+        target=emotion_worker,
+        args=(
+            lyrics_queue,
+            emotion_decider,
+            stop_event,
+        ),
+        daemon=True,
+    )
+
+    transcription_thread.start()
+    emotion_thread.start()
 
     print("Essentia TempoCNN loaded!")
     print("Starting live audio feature logger...")
@@ -197,6 +459,11 @@ def main():
         print("\nStopping feature logger.")
 
     finally:
+        stop_event.set()
+
+        transcription_thread.join(timeout=5)
+        emotion_thread.join(timeout=5)
+
         receiver.stop()
 
 
