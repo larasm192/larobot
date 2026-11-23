@@ -13,6 +13,7 @@ from .wave_detector import WaveDetector
 from .gestures import is_palm_open
 from .detection import HandDetector
 from .movement_tracker import MovementTracker
+from .face_detection import FaceDetector
 
 PROCESS_EVERY_N = 2
 
@@ -145,6 +146,7 @@ def main():
     camera = cv2.VideoCapture(0)
 
     detector = HandDetector()
+    face_detector = FaceDetector()
     wave_detector = WaveDetector()
     movement_tracker = MovementTracker(window_seconds=1.0)
     start_time = time.monotonic()
@@ -155,6 +157,7 @@ def main():
     last_hand_landmarks_list = []
     last_wave_text = False
     last_movement_data = None
+    last_face_data = None
 
     fps_counter = 0
     fps_timer = time.monotonic()
@@ -181,6 +184,7 @@ def main():
             if new_frame_counter % PROCESS_EVERY_N == 0:
                 results = detector.detect(frame, timestamp_ms)
                 last_hand_landmarks_list = results.hand_landmarks
+                last_face_data = face_detector.detect(frame)
                 last_wave_text = False
 
                 # Update movement tracker
@@ -210,6 +214,38 @@ def main():
 
             # Draw overlay using the most recent inference result
             height, width, _ = frame.shape
+
+            if last_face_data and last_face_data["person_present"]:
+                x, y, w, h = last_face_data["bounding_box"]
+
+                cv2.rectangle(
+                    frame,
+                    (x, y),
+                    (x + w, y + h),
+                    (255, 0, 255),
+                    2
+                )
+
+                cv2.putText(
+                    frame,
+                    "PERFORMER DETECTED",
+                    (30, 70),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (255, 0, 255),
+                    2
+                )
+            else:
+                cv2.putText(
+                    frame,
+                    "NO PERFORMER",
+                    (30, 70),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (0, 0, 255),
+                    2
+                )
+
             for hand_landmarks in last_hand_landmarks_list:
                 if is_palm_open(hand_landmarks):
                     cv2.putText(frame, "PALM OPEN", (30, 100),
@@ -279,6 +315,7 @@ def main():
     finally:
         camera.release()
         detector.close()
+        face_detector.close()
         cv2.destroyAllWindows()
 
 
