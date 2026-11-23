@@ -35,7 +35,8 @@ TRANSCRIPTION_INTERVAL_SECONDS = 15
 FEATURE_WINDOW_SECONDS = 1
 FEATURE_UPDATE_INTERVAL = 0.25
 TEMPO_UPDATE_INTERVAL = 2
-MIN_RMS = 0.002
+MIN_RMS = 0.0015
+BPM_INACTIVITY_DELAY_SECONDS = 1.5
 
 OUTPUT_FILE = Path("audio_features.csv")
 
@@ -312,6 +313,8 @@ def main():
     last_tempo_update = 0.0
     latest_bpm = None
     confidence = None
+    inactive_since = None
+    bpm_inactive = False
 
     model_path = Path(__file__).resolve().parent / "deeptemp-k16-3.pb"
 
@@ -399,6 +402,20 @@ def main():
 
                 features = calculate_features(short_audio)
 
+                # Keep the last BPM briefly during short pauses, but clear it
+                # once the audio has been inactive for long enough.
+                if features["active"]:
+                    inactive_since = None
+                    bpm_inactive = False
+                else:
+                    if inactive_since is None:
+                        inactive_since = now
+
+                    if now - inactive_since >= BPM_INACTIVITY_DELAY_SECONDS:
+                        latest_bpm = None
+                        confidence = 0.0
+                        bpm_inactive = True
+
                 if now - last_tempo_update >= TEMPO_UPDATE_INTERVAL:
                     available, long_audio = audio_buffer.snapshot(
                         BUFFER_SECONDS
@@ -434,9 +451,13 @@ def main():
                 csv_file.flush()
 
                 bpm_display = (
-                    f"{latest_bpm:.1f}"
-                    if latest_bpm is not None
-                    else "Estimating"
+                    "Inactive"
+                    if bpm_inactive
+                    else (
+                        f"{latest_bpm:.1f}"
+                        if latest_bpm is not None
+                        else "Estimating"
+                    )
                 )
 
                 confidence_display = (
