@@ -2,8 +2,13 @@
 """Shared data structures for audio and visual sensor inputs."""
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 import time
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass
@@ -26,6 +31,16 @@ class AudioSensorData:
     lyrics: Optional[str] = None
     lyric_emotion: Optional[str] = None
     lyric_emotion_confidence: Optional[float] = None
+
+    timestamp_utc: Optional[str] = None
+    features_timestamp: Optional[float] = None
+    features_timestamp_utc: Optional[str] = None
+    tempo_timestamp: Optional[float] = None
+    tempo_timestamp_utc: Optional[str] = None
+    lyrics_timestamp: Optional[float] = None
+    lyrics_timestamp_utc: Optional[str] = None
+    emotion_timestamp: Optional[float] = None
+    emotion_timestamp_utc: Optional[str] = None
 
 
 @dataclass
@@ -50,6 +65,7 @@ class VisualSensorData:
     # Gesture recognition
     palm_open: Optional[bool] = None
     wave_detected: Optional[bool] = None
+    timestamp_utc: Optional[str] = None
 
 
 @dataclass
@@ -65,3 +81,5 @@ class SensorSnapshot:
     visual: VisualSensorData = field(
         default_factory=VisualSensorData
     )
+
+    timestamp_utc: str = field(default_factory=_utc_now)

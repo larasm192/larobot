@@ -83,7 +83,8 @@ class EmotionDecider:
                     text,
                 )
 
-                self.latest_emotion = classification
+                if classification is not None:
+                    self.latest_emotion = classification
 
             self.next_window_start += WINDOW_STEP
 
@@ -108,24 +109,16 @@ class EmotionDecider:
             text,
         )
 
-        dominant = emotions[0]
+        expressive_emotions = [
+            emotion
+            for emotion in emotions
+            if emotion["label"].strip().lower() != "neutral"
+        ]
 
-        print(f"\n[Emotion {start:.1f}s - {end:.1f}s]")
-        print(f"Lyrics: {text}")
+        if not expressive_emotions:
+            return None
 
-        print(
-            f"Dominant emotion: {dominant['label']} "
-            f"({dominant['score']:.3f})"
-        )
-
-        print("All scores:")
-
-        for emotion in emotions:
-            print(
-                f"  {emotion['label']}: "
-                f"{emotion['score']:.3f}"
-            )
-
+        dominant = expressive_emotions[0]
         return {
             "start": start,
             "end": end,

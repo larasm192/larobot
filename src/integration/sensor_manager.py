@@ -4,12 +4,26 @@
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 
 from .sensor_data import (
     AudioSensorData,
     VisualSensorData,
     SensorSnapshot,
 )
+
+
+_AUDIO_TIMESTAMP_GROUPS = {
+    "features": {
+        "rms",
+        "onset_strength",
+        "spectral_centroid",
+        "active",
+    },
+    "tempo": {"bpm", "bpm_confidence"},
+    "lyrics": {"lyrics"},
+    "emotion": {"lyric_emotion", "lyric_emotion_confidence"},
+}
 
 
 class SensorManager:
@@ -33,7 +47,19 @@ class SensorManager:
 
                 setattr(self._audio_data, key, value)
 
-            self._audio_data.timestamp = time.monotonic()
+            now = time.monotonic()
+            timestamp_utc = datetime.now(timezone.utc).isoformat()
+            self._audio_data.timestamp = now
+            self._audio_data.timestamp_utc = timestamp_utc
+
+            for group, fields in _AUDIO_TIMESTAMP_GROUPS.items():
+                if fields.intersection(measurements):
+                    setattr(self._audio_data, f"{group}_timestamp", now)
+                    setattr(
+                        self._audio_data,
+                        f"{group}_timestamp_utc",
+                        timestamp_utc,
+                    )
 
     def update_visual(self, **measurements):
         """Update the latest visual measurements."""
@@ -48,6 +74,9 @@ class SensorManager:
                 setattr(self._visual_data, key, value)
 
             self._visual_data.timestamp = time.monotonic()
+            self._visual_data.timestamp_utc = datetime.now(
+                timezone.utc
+            ).isoformat()
 
     def get_snapshot(self):
         """Return a consistent copy of the latest sensor measurements."""
@@ -55,6 +84,7 @@ class SensorManager:
         with self._lock:
             return SensorSnapshot(
                 timestamp=time.monotonic(),
+                timestamp_utc=datetime.now(timezone.utc).isoformat(),
                 audio=replace(self._audio_data),
                 visual=replace(self._visual_data),
             )

@@ -1,9 +1,8 @@
 
-"""Live audio feature logger using the ESP32 UDP microphone stream."""
+"""Live audio sensing using the ESP32 UDP microphone stream."""
 
-import csv
+import logging
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import librosa
@@ -28,6 +27,8 @@ from .emotion_decider import (
 from ..integration.sensor_manager import SensorManager
 
 
+_LOGGER = logging.getLogger(__name__)
+
 # Configuration
 BUFFER_SECONDS = 12
 AUDIO_BUFFER_SECONDS = 30
@@ -38,8 +39,7 @@ FEATURE_UPDATE_INTERVAL = 0.25
 TEMPO_UPDATE_INTERVAL = 2
 MIN_RMS = 0.0015
 BPM_INACTIVITY_DELAY_SECONDS = 1.5
-
-OUTPUT_FILE = Path("audio_features.csv")
+KNOWN_HALLUCINATIONS = {"thank you for watching", "see you in the next video"}
 
 audio_buffer = AudioRingBuffer(
     SAMPLE_RATE * AUDIO_BUFFER_SECONDS
@@ -110,6 +110,24 @@ def normalise_text(text):
     ).strip()
 
 
+def is_known_hallucination(text):
+    """Return whether text matches a known non-speech Whisper hallucination."""
+
+    return normalise_text(text) in KNOWN_HALLUCINATIONS
+
+
+def _log_rms_state(rms, was_zero):
+    """Log transitions into and out of exact-zero RMS."""
+
+    is_zero = rms == 0.0
+    if is_zero and not was_zero:
+        _LOGGER.warning("Audio RMS is exactly 0.0; input is silent")
+    elif was_zero and not is_zero:
+        _LOGGER.info("Audio RMS is no longer 0.0")
+
+    return is_zero
+
+
 def transcription_worker(
     audio_buffer,
     whisper_model,
@@ -125,7 +143,7 @@ def transcription_worker(
     recent_text = deque(maxlen=20)
     interval_samples = TRANSCRIPTION_INTERVAL_SECONDS * SAMPLE_RATE
 
-    print("Whisper transcription worker started!")
+    _LOGGER.info("Whisper transcription worker started")
 
     while not stop_event.is_set():
 
@@ -152,23 +170,19 @@ def transcription_worker(
 
         last_window_end_sample = end_sample
 
-        print("\n[Whisper] Transcribing audio...")
-
         try:
             # Validate incoming audio.
             audio = np.asarray(audio, dtype=np.float32)
 
             if not np.isfinite(audio).all():
-                print("[Whisper] Invalid audio samples detected. Skipping.")
+                _LOGGER.warning(
+                    "Whisper input contains non-finite samples; skipping"
+                )
                 stop_event.wait(0.25)
                 continue
 
-            input_rms = float(np.sqrt(np.mean(audio ** 2)))
-            peak = float(np.max(np.abs(audio)))
-
-            print(
-                f"[Whisper] Input RMS: {input_rms:.5f} | "
-                f"Peak: {peak:.5f}"
+            input_rms = float(
+                np.sqrt(np.mean(np.square(audio, dtype=np.float64)))
             )
 
             # Normalise audio for Whisper.
@@ -177,7 +191,14 @@ def transcription_worker(
             MIN_INPUT_RMS = 0.0005
 
             if input_rms < MIN_INPUT_RMS:
-                print("[Whisper] Audio too quiet. Skipping.")
+                _LOGGER.debug("Whisper input is too quiet; skipping")
+                stop_event.wait(0.25)
+                continue
+
+            if not np.isfinite(input_rms):
+                _LOGGER.warning(
+                    "Whisper input RMS is non-finite; skipping"
+                )
                 stop_event.wait(0.25)
                 continue
 
@@ -195,28 +216,6 @@ def transcription_worker(
             audio_for_whisper = np.ascontiguousarray(
                 audio_for_whisper,
                 dtype=np.float32,
-            )
-
-            normalised_rms = float(
-                np.sqrt(np.mean(audio_for_whisper ** 2))
-            )
-
-            print(
-                f"[Whisper] Normalised RMS: {normalised_rms:.5f} | "
-                f"Gain: {gain:.2f}x"
-            )
-
-            print(
-                f"[Whisper] RMS: {input_rms:.5f} | "
-                f"Gain: {gain:.2f}x"
-            )
-
-            print(
-                f"[Whisper Debug] Shape: {audio_for_whisper.shape} | "
-                f"Dtype: {audio_for_whisper.dtype} | "
-                f"Min: {audio_for_whisper.min():.5f} | "
-                f"Max: {audio_for_whisper.max():.5f} | "
-                f"Finite: {np.isfinite(audio_for_whisper).all()}"
             )
 
             segments, info = whisper_model.transcribe(
@@ -251,6 +250,13 @@ def transcription_worker(
                 if not normalised:
                     continue
 
+                if is_known_hallucination(text):
+                    _LOGGER.debug(
+                        "Ignoring known Whisper hallucination: %s",
+                        text,
+                    )
+                    continue
+
                 # Skip segments already covered by an earlier window.
                 if end_sample_absolute <= last_emitted_end_sample:
                     continue
@@ -275,22 +281,17 @@ def transcription_worker(
                     lyrics=text,
                 )
 
-                print(
-                    f"[Lyrics {absolute_start:.1f}s - "
-                    f"{absolute_end:.1f}s] {text}"
-                )
-
-                print(
-                    f"[Whisper Debug] {segment.text.strip()} | "
-                    f"No speech: {segment.no_speech_prob:.3f} | "
-                    f"Log prob: {segment.avg_logprob:.3f} | "
-                    f"Compression: {segment.compression_ratio:.3f}"
+                _LOGGER.info(
+                    "Transcription %.1f-%.1fs: %s",
+                    absolute_start,
+                    absolute_end,
+                    text,
                 )
 
         except Exception as error:
-            print(f"[Whisper] Transcription error: {error}")
+            _LOGGER.exception("Whisper transcription error: %s", error)
 
-    print("Whisper transcription worker stopped.")
+    _LOGGER.info("Whisper transcription worker stopped")
 
 
 def emotion_worker(
@@ -301,7 +302,7 @@ def emotion_worker(
 ):
     """Process incoming lyrics and publish their emotional content."""
 
-    print("Emotion worker started!")
+    _LOGGER.info("Emotion worker started")
 
     while not stop_event.is_set():
 
@@ -322,12 +323,12 @@ def emotion_worker(
                 )
 
         except Exception as error:
-            print(f"[Emotion] Analysis error: {error}")
+            _LOGGER.exception("Emotion analysis error: %s", error)
 
         finally:
             lyrics_queue.task_done()
 
-    print("Emotion worker stopped.")
+    _LOGGER.info("Emotion worker stopped")
 
 
 def main(sensor_manager=None, stop_event=None):
@@ -350,6 +351,7 @@ def main(sensor_manager=None, stop_event=None):
     confidence = None
     inactive_since = None
     bpm_inactive = False
+    rms_was_zero = False
 
     model_path = Path(__file__).resolve().parent / "deeptemp-k16-3.pb"
 
@@ -399,127 +401,73 @@ def main(sensor_manager=None, stop_event=None):
     print("Essentia TempoCNN loaded!")
     print("Starting live audio feature logger...")
     print(f"Expected sample rate: {SAMPLE_RATE} Hz")
-    print(f"Saving data to: {OUTPUT_FILE.resolve()}")
+    tempo_measurements_changed = False
 
     try:
-        with OUTPUT_FILE.open("w", newline="") as csv_file:
-            fieldnames = [
-                "timestamp_utc",
-                "monotonic_time",
-                "rms",
-                "onset_strength",
-                "spectral_centroid",
-                "bpm",
-                "confidence",
-                "active",
-            ]
+        while not stop_event.is_set():
+            now = time.monotonic()
 
-            writer = csv.DictWriter(
-                csv_file,
-                fieldnames=fieldnames,
+            if now - last_feature_update < FEATURE_UPDATE_INTERVAL:
+                time.sleep(0.02)
+                continue
+
+            available, short_audio = audio_buffer.snapshot(
+                FEATURE_WINDOW_SECONDS
             )
-            writer.writeheader()
 
-            while not stop_event.is_set():
-                now = time.monotonic()
+            if available < FEATURE_WINDOW_SECONDS:
+                time.sleep(0.02)
+                continue
 
-                if now - last_feature_update < FEATURE_UPDATE_INTERVAL:
-                    time.sleep(0.02)
-                    continue
+            features = calculate_features(short_audio)
+            rms_was_zero = _log_rms_state(
+                features["rms"],
+                rms_was_zero,
+            )
 
-                available, short_audio = audio_buffer.snapshot(
-                    FEATURE_WINDOW_SECONDS
+            if features["active"]:
+                inactive_since = None
+                bpm_inactive = False
+            else:
+                if inactive_since is None:
+                    inactive_since = now
+
+                if now - inactive_since >= BPM_INACTIVITY_DELAY_SECONDS:
+                    if not bpm_inactive:
+                        latest_bpm = None
+                        confidence = None
+                        tempo_measurements_changed = True
+                    bpm_inactive = True
+
+            if now - last_tempo_update >= TEMPO_UPDATE_INTERVAL:
+                available, long_audio = audio_buffer.snapshot(
+                    BUFFER_SECONDS
                 )
 
-                if available < FEATURE_WINDOW_SECONDS:
-                    time.sleep(0.02)
-                    continue
-
-                features = calculate_features(short_audio)
-
-                # Keep the last BPM briefly during short pauses, but clear it
-                # once the audio has been inactive for long enough.
-                if features["active"]:
-                    inactive_since = None
-                    bpm_inactive = False
-                else:
-                    if inactive_since is None:
-                        inactive_since = now
-
-                    if now - inactive_since >= BPM_INACTIVITY_DELAY_SECONDS:
-                        latest_bpm = None
-                        confidence = 0.0
-                        bpm_inactive = True
-
-                if now - last_tempo_update >= TEMPO_UPDATE_INTERVAL:
-                    available, long_audio = audio_buffer.snapshot(
-                        BUFFER_SECONDS
+                if available >= BUFFER_SECONDS and features["active"]:
+                    latest_bpm, confidence = estimate_tempo(
+                        long_audio,
+                        tempo_cnn,
                     )
+                    tempo_measurements_changed = True
 
-                    if (
-                        available >= BUFFER_SECONDS
-                        and features["active"]
-                    ):
-                        latest_bpm, confidence = estimate_tempo(
-                            long_audio,
-                            tempo_cnn,
-                        )
+                last_tempo_update = now
 
-                    last_tempo_update = now
-
-                timestamp = datetime.now(
-                    timezone.utc
-                ).isoformat()
-
-                row = {
-                    "timestamp_utc": timestamp,
-                    "monotonic_time": now,
-                    "rms": features["rms"],
-                    "onset_strength": features["onset_strength"],
-                    "spectral_centroid": features["spectral_centroid"],
-                    "bpm": latest_bpm,
-                    "confidence": confidence,
-                    "active": features["active"],
-                }
-
-                # Publish the latest acoustic features.
-                sensor_manager.update_audio(
-                    rms=features["rms"],
-                    onset_strength=features["onset_strength"],
-                    spectral_centroid=features["spectral_centroid"],
+            audio_measurements = {
+                "rms": features["rms"],
+                "onset_strength": features["onset_strength"],
+                "spectral_centroid": features["spectral_centroid"],
+                "active": features["active"],
+            }
+            if tempo_measurements_changed:
+                audio_measurements.update(
                     bpm=latest_bpm,
                     bpm_confidence=confidence,
-                    active=features["active"],
                 )
+                tempo_measurements_changed = False
 
-                writer.writerow(row)
-                csv_file.flush()
-
-                bpm_display = (
-                    "Inactive"
-                    if bpm_inactive
-                    else (
-                        f"{latest_bpm:.1f}"
-                        if latest_bpm is not None
-                        else "Estimating"
-                    )
-                )
-
-                confidence_display = (
-                    f"{confidence:.3f}"
-                    if confidence is not None
-                    else "Estimating"
-                )
-
-                print(
-                    f"RMS: {features['rms']:.4f} | "
-                    f"Onset: {features['onset_strength']:.3f} | "
-                    f"Centroid: {features['spectral_centroid']:.1f} Hz | "
-                    f"BPM: {bpm_display} | "
-                    f"Confidence: {confidence_display}"
-                )
-
-                last_feature_update = now
+            sensor_manager.update_audio(**audio_measurements)
+            last_feature_update = now
 
     except KeyboardInterrupt:
         print("\nStopping feature logger.")

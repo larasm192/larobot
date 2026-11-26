@@ -26,13 +26,25 @@ class ESP32Stream:
 
     def __init__(self, url="http://192.168.0.62/stream"):
         self.url = url
+
         self.frame = None
         self.frame_id = 0
         self._jpg = None
         self._decoded_id = -1
+
         self.lock = threading.Lock()
+        self._conn_lock = threading.Lock()
+
         self.running = True
-        threading.Thread(target=self._reader, daemon=True).start()
+        self._stop_event = threading.Event()
+        self._conn = None
+
+        self._thread = threading.Thread(
+            target=self._reader,
+            name="ESP32CameraReader",
+            daemon=True,
+        )
+        self._thread.start()
 
     def _reader(self):
         import http.client
@@ -41,63 +53,109 @@ class ESP32Stream:
         host = parsed.hostname
         port = parsed.port or 80
         path = parsed.path or "/"
+
         if parsed.query:
             path += f"?{parsed.query}"
 
-        while self.running:
+        while not self._stop_event.is_set():
             conn = None
+
             try:
                 print(f"Connecting to {self.url}...")
-                conn = http.client.HTTPConnection(host, port, timeout=10)
-                conn.connect()
-                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
-                conn.request("GET", path, headers={"Connection": "close"})
+                conn = http.client.HTTPConnection(
+                    host,
+                    port,
+                    timeout=10,
+                )
+
+                with self._conn_lock:
+                    self._conn = conn
+
+                conn.connect()
+                conn.sock.setsockopt(
+                    socket.IPPROTO_TCP,
+                    socket.TCP_NODELAY,
+                    1,
+                )
+
+                conn.request(
+                    "GET",
+                    path,
+                    headers={"Connection": "keep-alive"},
+                )
+
                 resp = conn.getresponse()
                 print(f"Connected, status: {resp.status}")
 
+                if resp.status != 200:
+                    raise ConnectionError(
+                        f"Unexpected HTTP status: {resp.status}"
+                    )
+
                 buf = bytearray()
 
-                while self.running:
+                while not self._stop_event.is_set():
+
+                    # Read until the next multipart header is complete.
                     while b"\r\n\r\n" not in buf:
                         chunk = resp.read1(16384)
+
                         if not chunk:
                             raise ConnectionError("Stream ended")
+
                         buf.extend(chunk)
 
                     hdr_end = buf.find(b"\r\n\r\n")
                     header_bytes = bytes(buf[:hdr_end])
                     del buf[:hdr_end + 4]
 
+                    # Extract JPEG content length.
                     content_length = None
+
                     for line in header_bytes.split(b"\r\n"):
                         if line.lower().startswith(b"content-length:"):
                             try:
-                                content_length = int(line.split(b":", 1)[1].strip())
+                                content_length = int(
+                                    line.split(b":", 1)[1].strip()
+                                )
                             except ValueError:
                                 content_length = None
 
                     if content_length is None:
                         continue
 
+                    if content_length <= 0:
+                        continue
+
+                    # Read the complete JPEG frame.
                     while len(buf) < content_length:
                         chunk = resp.read1(16384)
+
                         if not chunk:
                             raise ConnectionError("Stream ended")
+
                         buf.extend(chunk)
 
                     jpg = bytes(buf[:content_length])
                     del buf[:content_length]
 
+                    # Publish only the newest JPEG.
                     with self.lock:
                         self._jpg = jpg
                         self.frame_id += 1
 
             except Exception as e:
-                if not self.running:
+                if self._stop_event.is_set():
                     break
-                print(f"Stream error: {e} -- reconnecting in 1s")
-                time.sleep(1)
+
+                print(
+                    f"Stream error: {e} "
+                    "-- reconnecting in 1s"
+                )
+
+                self._stop_event.wait(1)
+
             finally:
                 if conn is not None:
                     try:
@@ -105,8 +163,17 @@ class ESP32Stream:
                     except OSError:
                         pass
 
+                with self._conn_lock:
+                    if self._conn is conn:
+                        self._conn = None
+
+        print("ESP32 camera reader stopped.")
+
     def read(self):
-        """Decodes the latest received JPEG. Returns (success, frame, frame_id)."""
+        """Decodes the latest received JPEG.
+        Returns (success, frame, frame_id).
+        """
+
         with self.lock:
             jpg = self._jpg
             fid = self.frame_id
@@ -115,20 +182,55 @@ class ESP32Stream:
             return False, None, fid
 
         if fid != self._decoded_id or self.frame is None:
-            img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            img = cv2.imdecode(
+                np.frombuffer(jpg, dtype=np.uint8),
+                cv2.IMREAD_COLOR,
+            )
+
             if img is not None:
                 self.frame = img
                 self._decoded_id = fid
+
             elif self.frame is None:
                 return False, None, fid
 
         return True, self.frame.copy(), self._decoded_id
 
     def isOpened(self):
-        return self.running
+        return self.running and self._thread.is_alive()
 
     def release(self):
+        """Stop the reader thread and release its HTTP connection."""
+
+        if not self.running:
+            return
+
         self.running = False
+        self._stop_event.set()
+
+        # Interrupt a potentially blocked HTTP read.
+        with self._conn_lock:
+            conn = self._conn
+
+        if conn is not None:
+            try:
+                if conn.sock is not None:
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+
+                conn.close()
+
+            except OSError:
+                pass
+
+        # Wait for the reader thread to terminate.
+        if self._thread.is_alive():
+            self._thread.join(timeout=3)
+
+        if self._thread.is_alive():
+            print(
+                "Warning: ESP32 camera reader "
+                "did not shut down within 3 seconds."
+            )
 
 
 def main(sensor_manager=None, stop_event=None):
@@ -163,6 +265,7 @@ def main(sensor_manager=None, stop_event=None):
     # still show landmarks/text instead of flickering back to a bare frame.
     last_hand_landmarks_list = []
     last_wave_text = False
+    wave_was_active = False
     last_movement_data = None
     last_face_data = None
     last_gaze_data = None
@@ -230,11 +333,14 @@ def main(sensor_manager=None, stop_event=None):
                             middle_finger.y,
                             timestamp_ms / 1000.0
                         ):
-                            print("Wave detected!")
                             last_wave_text = True
                             wave_detected = True
                     else:
                         wave_detector.positions.clear()
+
+                if wave_detected and not wave_was_active:
+                    print("Wave detected!")
+                wave_was_active = wave_detected
 
                 person_present = (
                     bool(last_face_data)
