@@ -3,7 +3,7 @@
 
 import cv2
 
-from .gaze_tracker import GazeTracker
+from ..camera.gaze_tracker import GazeTracker
 
 
 def main():

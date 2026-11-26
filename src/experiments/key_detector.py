@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from .key_config import (
+from ..audio.key_config import (
     ANALYSIS_SECONDS,
     MIN_AUDIO_SECONDS,
     SAMPLE_RATE,
@@ -20,7 +20,7 @@ from .tonal_analysis import (
     preprocess_audio,
     state,
 )
-from .udp_audio import AudioRingBuffer, UDPAudioReceiver
+from ..audio.udp_audio import AudioRingBuffer, UDPAudioReceiver
 
 
 MAX_SAMPLES = SAMPLE_RATE * ANALYSIS_SECONDS

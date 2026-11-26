@@ -2,7 +2,7 @@ import librosa
 import numpy as np
 from scipy.signal import butter, sosfilt
 
-from .key_config import SAMPLE_RATE, SILENCE_THRESHOLD
+from ..audio.key_config import SAMPLE_RATE, SILENCE_THRESHOLD
 
 
 MAJOR_TEMPLATE = np.array(

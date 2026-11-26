@@ -19,118 +19,115 @@ from ..integration.sensor_manager import SensorManager
 
 PROCESS_EVERY_N = 2
 
+class ESP32Stream:
+    """Reads MJPEG frames from the ESP32 /stream endpoint on a background
+    thread, always keeping only the newest frame available via read()."""
 
-# ESP32 STREAM CLASS (commented out for MacBook camera testing)
+    def __init__(self, url="http://192.168.0.62/stream"):
+        self.url = url
+        self.frame = None
+        self.frame_id = 0
+        self._jpg = None
+        self._decoded_id = -1
+        self.lock = threading.Lock()
+        self.running = True
+        threading.Thread(target=self._reader, daemon=True).start()
 
-# class ESP32Stream:
-#     """Reads MJPEG frames from the ESP32 /stream endpoint on a background
-#     thread, always keeping only the newest frame available via read()."""
-#
-#     def __init__(self, url="http://192.168.0.62/stream"):
-#         self.url = url
-#         self.frame = None
-#         self.frame_id = 0
-#         self._jpg = None
-#         self._decoded_id = -1
-#         self.lock = threading.Lock()
-#         self.running = True
-#         threading.Thread(target=self._reader, daemon=True).start()
-#
-#     def _reader(self):
-#         import http.client
-#
-#         parsed = urlparse(self.url)
-#         host = parsed.hostname
-#         port = parsed.port or 80
-#         path = parsed.path or "/"
-#         if parsed.query:
-#             path += f"?{parsed.query}"
-#
-#         while self.running:
-#             conn = None
-#             try:
-#                 print(f"Connecting to {self.url}...")
-#                 conn = http.client.HTTPConnection(host, port, timeout=10)
-#                 conn.connect()
-#                 conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-#
-#                 conn.request("GET", path, headers={"Connection": "close"})
-#                 resp = conn.getresponse()
-#                 print(f"Connected, status: {resp.status}")
-#
-#                 buf = bytearray()
-#
-#                 while self.running:
-#                     while b"\r\n\r\n" not in buf:
-#                         chunk = resp.read1(16384)
-#                         if not chunk:
-#                             raise ConnectionError("Stream ended")
-#                         buf.extend(chunk)
-#
-#                     hdr_end = buf.find(b"\r\n\r\n")
-#                     header_bytes = bytes(buf[:hdr_end])
-#                     del buf[:hdr_end + 4]
-#
-#                     content_length = None
-#                     for line in header_bytes.split(b"\r\n"):
-#                         if line.lower().startswith(b"content-length:"):
-#                             try:
-#                                 content_length = int(line.split(b":", 1)[1].strip())
-#                             except ValueError:
-#                                 content_length = None
-#
-#                     if content_length is None:
-#                         continue
-#
-#                     while len(buf) < content_length:
-#                         chunk = resp.read1(16384)
-#                         if not chunk:
-#                             raise ConnectionError("Stream ended")
-#                         buf.extend(chunk)
-#
-#                     jpg = bytes(buf[:content_length])
-#                     del buf[:content_length]
-#
-#                     with self.lock:
-#                         self._jpg = jpg
-#                         self.frame_id += 1
-#
-#             except Exception as e:
-#                 if not self.running:
-#                     break
-#                 print(f"Stream error: {e} -- reconnecting in 1s")
-#                 time.sleep(1)
-#             finally:
-#                 if conn is not None:
-#                     try:
-#                         conn.close()
-#                     except OSError:
-#                         pass
-#
-#     def read(self):
-#         """Decodes the latest received JPEG. Returns (success, frame, frame_id)."""
-#         with self.lock:
-#             jpg = self._jpg
-#             fid = self.frame_id
-#
-#         if jpg is None:
-#             return False, None, fid
-#
-#         if fid != self._decoded_id or self.frame is None:
-#             img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
-#             if img is not None:
-#                 self.frame = img
-#                 self._decoded_id = fid
-#             elif self.frame is None:
-#                 return False, None, fid
-#
-#         return True, self.frame.copy(), self._decoded_id
-#
-#     def isOpened(self):
-#         return self.running
-#
-#     def release(self):
-#         self.running = False
+    def _reader(self):
+        import http.client
+
+        parsed = urlparse(self.url)
+        host = parsed.hostname
+        port = parsed.port or 80
+        path = parsed.path or "/"
+        if parsed.query:
+            path += f"?{parsed.query}"
+
+        while self.running:
+            conn = None
+            try:
+                print(f"Connecting to {self.url}...")
+                conn = http.client.HTTPConnection(host, port, timeout=10)
+                conn.connect()
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+                conn.request("GET", path, headers={"Connection": "close"})
+                resp = conn.getresponse()
+                print(f"Connected, status: {resp.status}")
+
+                buf = bytearray()
+
+                while self.running:
+                    while b"\r\n\r\n" not in buf:
+                        chunk = resp.read1(16384)
+                        if not chunk:
+                            raise ConnectionError("Stream ended")
+                        buf.extend(chunk)
+
+                    hdr_end = buf.find(b"\r\n\r\n")
+                    header_bytes = bytes(buf[:hdr_end])
+                    del buf[:hdr_end + 4]
+
+                    content_length = None
+                    for line in header_bytes.split(b"\r\n"):
+                        if line.lower().startswith(b"content-length:"):
+                            try:
+                                content_length = int(line.split(b":", 1)[1].strip())
+                            except ValueError:
+                                content_length = None
+
+                    if content_length is None:
+                        continue
+
+                    while len(buf) < content_length:
+                        chunk = resp.read1(16384)
+                        if not chunk:
+                            raise ConnectionError("Stream ended")
+                        buf.extend(chunk)
+
+                    jpg = bytes(buf[:content_length])
+                    del buf[:content_length]
+
+                    with self.lock:
+                        self._jpg = jpg
+                        self.frame_id += 1
+
+            except Exception as e:
+                if not self.running:
+                    break
+                print(f"Stream error: {e} -- reconnecting in 1s")
+                time.sleep(1)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+
+    def read(self):
+        """Decodes the latest received JPEG. Returns (success, frame, frame_id)."""
+        with self.lock:
+            jpg = self._jpg
+            fid = self.frame_id
+
+        if jpg is None:
+            return False, None, fid
+
+        if fid != self._decoded_id or self.frame is None:
+            img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is not None:
+                self.frame = img
+                self._decoded_id = fid
+            elif self.frame is None:
+                return False, None, fid
+
+        return True, self.frame.copy(), self._decoded_id
+
+    def isOpened(self):
+        return self.running
+
+    def release(self):
+        self.running = False
 
 
 def main(sensor_manager=None, stop_event=None):
@@ -143,15 +140,15 @@ def main(sensor_manager=None, stop_event=None):
         stop_event = threading.Event()
 
     # ESP32 camera
-    # camera = ESP32Stream("http://192.168.0.62/stream")
-    # print("Waiting for stream to connect...")
-    # for _ in range(30):
-    #     if camera.frame_id > 0:
-    #         break
-    #     time.sleep(0.5)
+    camera = ESP32Stream("http://192.168.0.62/stream")
+    print("Waiting for stream to connect...")
+    for _ in range(30):
+        if camera.frame_id > 0:
+            break
+        time.sleep(0.5)
 
     # MacBook built-in camera
-    camera = cv2.VideoCapture(0)
+    # camera = cv2.VideoCapture(0)
 
     detector = HandDetector()
     face_detector = FaceDetector()
