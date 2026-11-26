@@ -13,18 +13,19 @@ from essentia.standard import TempoCNN
 import threading
 import re
 from collections import deque
+import queue
 
 from faster_whisper import WhisperModel
 
 from .key_config import SAMPLE_RATE, UDP_PORT
 from .udp_audio import AudioRingBuffer, UDPAudioReceiver
 
-import queue
-
 from .emotion_decider import (
     EmotionDecider,
     load_emotion_classifier,
 )
+
+from ..integration.sensor_manager import SensorManager
 
 
 # Configuration
@@ -45,6 +46,7 @@ audio_buffer = AudioRingBuffer(
 )
 
 lyrics_queue = queue.Queue()
+
 
 def calculate_features(samples):
     """Calculate short-window acoustic features."""
@@ -108,14 +110,19 @@ def normalise_text(text):
     ).strip()
 
 
-def transcription_worker(audio_buffer, whisper_model, stop_event, lyrics_queue):
+def transcription_worker(
+    audio_buffer,
+    whisper_model,
+    stop_event,
+    lyrics_queue,
+    sensor_manager,
+):
     """Continuously transcribe overlapping chunks from the shared buffer."""
 
     last_window_end_sample = 0
     last_emitted_end_sample = 0
 
     recent_text = deque(maxlen=20)
-    window_samples = TRANSCRIPTION_WINDOW_SECONDS * SAMPLE_RATE
     interval_samples = TRANSCRIPTION_INTERVAL_SECONDS * SAMPLE_RATE
 
     print("Whisper transcription worker started!")
@@ -255,17 +262,24 @@ def transcription_worker(audio_buffer, whisper_model, stop_event, lyrics_queue):
                 recent_text.append(normalised)
                 last_emitted_end_sample = end_sample_absolute
 
-                lyrics_queue.put({
+                lyric_segment = {
                     "start": absolute_start,
                     "end": absolute_end,
                     "text": text,
-                })
+                }
+
+                lyrics_queue.put(lyric_segment)
+
+                # Publish the latest recognised lyrics.
+                sensor_manager.update_audio(
+                    lyrics=text,
+                )
 
                 print(
                     f"[Lyrics {absolute_start:.1f}s - "
                     f"{absolute_end:.1f}s] {text}"
                 )
-                
+
                 print(
                     f"[Whisper Debug] {segment.text.strip()} | "
                     f"No speech: {segment.no_speech_prob:.3f} | "
@@ -278,8 +292,14 @@ def transcription_worker(audio_buffer, whisper_model, stop_event, lyrics_queue):
 
     print("Whisper transcription worker stopped.")
 
-def emotion_worker(lyrics_queue, emotion_decider, stop_event):
-    """Process incoming lyrics and classify their emotional content."""
+
+def emotion_worker(
+    lyrics_queue,
+    emotion_decider,
+    stop_event,
+    sensor_manager,
+):
+    """Process incoming lyrics and publish their emotional content."""
 
     print("Emotion worker started!")
 
@@ -292,7 +312,14 @@ def emotion_worker(lyrics_queue, emotion_decider, stop_event):
             continue
 
         try:
-            emotion_decider.add_segment(segment)
+            classification = emotion_decider.add_segment(segment)
+
+            # Publish only when a new emotion window is classified.
+            if classification is not None:
+                sensor_manager.update_audio(
+                    lyric_emotion=classification["label"],
+                    lyric_emotion_confidence=classification["score"],
+                )
 
         except Exception as error:
             print(f"[Emotion] Analysis error: {error}")
@@ -303,7 +330,15 @@ def emotion_worker(lyrics_queue, emotion_decider, stop_event):
     print("Emotion worker stopped.")
 
 
-def main():
+def main(sensor_manager=None, stop_event=None):
+    """Run audio sensing, optionally using shared sensor state and shutdown."""
+
+    # Create these only when running this module independently.
+    if sensor_manager is None:
+        sensor_manager = SensorManager()
+    if stop_event is None:
+        stop_event = threading.Event()
+
     receiver = UDPAudioReceiver(
         UDP_PORT,
         ring_buffer=audio_buffer,
@@ -323,7 +358,7 @@ def main():
     )
 
     print("Loading Whisper model...")
-    
+
     whisper_model = WhisperModel(
         "small",
         device="cpu",
@@ -335,8 +370,6 @@ def main():
     emotion_classifier = load_emotion_classifier()
     emotion_decider = EmotionDecider(emotion_classifier)
 
-    stop_event = threading.Event()
-
     transcription_thread = threading.Thread(
         target=transcription_worker,
         args=(
@@ -344,6 +377,7 @@ def main():
             whisper_model,
             stop_event,
             lyrics_queue,
+            sensor_manager,
         ),
         daemon=True,
     )
@@ -354,6 +388,7 @@ def main():
             lyrics_queue,
             emotion_decider,
             stop_event,
+            sensor_manager,
         ),
         daemon=True,
     )
@@ -385,7 +420,7 @@ def main():
             )
             writer.writeheader()
 
-            while True:
+            while not stop_event.is_set():
                 now = time.monotonic()
 
                 if now - last_feature_update < FEATURE_UPDATE_INTERVAL:
@@ -446,6 +481,16 @@ def main():
                     "confidence": confidence,
                     "active": features["active"],
                 }
+
+                # Publish the latest acoustic features.
+                sensor_manager.update_audio(
+                    rms=features["rms"],
+                    onset_strength=features["onset_strength"],
+                    spectral_centroid=features["spectral_centroid"],
+                    bpm=latest_bpm,
+                    bpm_confidence=confidence,
+                    active=features["active"],
+                )
 
                 writer.writerow(row)
                 csv_file.flush()

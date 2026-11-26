@@ -37,6 +37,14 @@ class GazeTracker:
         "eyeLookDownRight",
     ]
 
+    # Gaze classification thresholds
+    MAX_HEAD_YAW = 15.0
+    MAX_EYE_DEVIATION = 0.20
+
+    # Temporal smoothing
+    GAZE_WINDOW_SECONDS = 0.5
+    GAZE_CONFIDENCE_THRESHOLD = 0.6
+
     def __init__(self):
         model_path = (
             Path(__file__).parent.parent.parent
@@ -68,6 +76,9 @@ class GazeTracker:
         # Yaw smoothing
         self.yaw_history = deque()
         self.yaw_window_seconds = 0.5
+
+        # Gaze classification history
+        self.gaze_history = deque()
 
     @staticmethod
     def _normalise_iris_position(
@@ -186,6 +197,66 @@ class GazeTracker:
 
         return float(np.median(values))
 
+    def _classify_gaze(
+    self, blendshape_scores, smoothed_yaw, timestamp
+    ):
+        """Classify whether the performer is looking towards the robot."""
+
+        if smoothed_yaw is None:
+            self.gaze_history.clear()
+            return "uncertain"
+
+        # Horizontal eye-gaze channels
+        left_in = blendshape_scores.get("eyeLookInLeft", 0.0)
+        left_out = blendshape_scores.get("eyeLookOutLeft", 0.0)
+
+        right_in = blendshape_scores.get("eyeLookInRight", 0.0)
+        right_out = blendshape_scores.get("eyeLookOutRight", 0.0)
+
+        # Vertical eye-gaze channels
+        left_up = blendshape_scores.get("eyeLookUpLeft", 0.0)
+        left_down = blendshape_scores.get("eyeLookDownLeft", 0.0)
+
+        right_up = blendshape_scores.get("eyeLookUpRight", 0.0)
+        right_down = blendshape_scores.get("eyeLookDownRight", 0.0)
+
+        # Calculate horizontal and vertical deviation
+        horizontal_deviation = (
+            abs(left_in - left_out)
+            + abs(right_in - right_out)
+        ) / 2
+
+        vertical_deviation = (
+            abs(left_up - left_down)
+            + abs(right_up - right_down)
+        ) / 2
+
+        looking_at_robot = (
+            horizontal_deviation < self.MAX_EYE_DEVIATION
+            and vertical_deviation < self.MAX_EYE_DEVIATION
+        )
+
+        self.gaze_history.append((timestamp, looking_at_robot))
+
+        while (
+            self.gaze_history
+            and timestamp - self.gaze_history[0][0]
+            > self.GAZE_WINDOW_SECONDS
+        ):
+            self.gaze_history.popleft()
+
+        if not self.gaze_history:
+            return "uncertain"
+
+        confidence = sum(
+            value for _, value in self.gaze_history
+        ) / len(self.gaze_history)
+
+        if confidence >= self.GAZE_CONFIDENCE_THRESHOLD:
+            return "looking_at_robot"
+
+        return "looking_away"
+
     def detect(self, frame):
         """Detect facial landmarks and estimate gaze and head orientation."""
 
@@ -217,6 +288,7 @@ class GazeTracker:
         # No face detected
         if not result.face_landmarks:
             self.yaw_history.clear()
+            self.gaze_history.clear()
 
             return {
                 "face_detected": False,
@@ -224,6 +296,7 @@ class GazeTracker:
                 "gaze_y": None,
                 "head_yaw": None,
                 "smoothed_yaw": None,
+                "gaze_state": "uncertain",
                 "blendshape_scores": blendshape_scores,
                 "face_transform": face_transform,
                 "landmarks": None,
@@ -252,14 +325,21 @@ class GazeTracker:
             frame.shape[0]
         )
 
+        timestamp = time.monotonic()
         smoothed_yaw = None
 
         if head_yaw is not None:
-            timestamp = time.monotonic()
             smoothed_yaw = self._smooth_yaw(
                 head_yaw,
                 timestamp
             )
+
+        # Classify gaze direction
+        gaze_state = self._classify_gaze(
+            blendshape_scores,
+            smoothed_yaw,
+            timestamp,
+        )
 
         # Invalid eye geometry
         if left_eye is None or right_eye is None:
@@ -269,6 +349,7 @@ class GazeTracker:
                 "gaze_y": None,
                 "head_yaw": head_yaw,
                 "smoothed_yaw": smoothed_yaw,
+                "gaze_state": gaze_state,
                 "blendshape_scores": blendshape_scores,
                 "face_transform": face_transform,
                 "landmarks": landmarks,
@@ -283,6 +364,7 @@ class GazeTracker:
             "gaze_y": gaze_y,
             "head_yaw": head_yaw,
             "smoothed_yaw": smoothed_yaw,
+            "gaze_state": gaze_state,
             "blendshape_scores": blendshape_scores,
             "face_transform": face_transform,
             "landmarks": landmarks,

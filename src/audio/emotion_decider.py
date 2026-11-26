@@ -46,13 +46,18 @@ class EmotionDecider:
         self.classifier = classifier
         self.segments = []
         self.next_window_start = 0.0
+        self.latest_emotion = None
 
     def add_segment(self, segment):
-        """Add a new lyric segment and process completed windows."""
+        """Add a new lyric segment and process completed windows.
+
+        Returns the latest classification if a window was processed.
+        """
 
         self.segments.append(segment)
 
         latest_end = segment["end"]
+        classification = None
 
         while latest_end >= self.next_window_start + WINDOW_SECONDS:
 
@@ -72,11 +77,13 @@ class EmotionDecider:
             ).strip()
 
             if text:
-                self._classify_window(
+                classification = self._classify_window(
                     window_start,
                     window_end,
                     text,
                 )
+
+                self.latest_emotion = classification
 
             self.next_window_start += WINDOW_STEP
 
@@ -86,8 +93,15 @@ class EmotionDecider:
                 if item["end"] > self.next_window_start
             ]
 
+        return classification
+
+    def get_latest_emotion(self):
+        """Return the most recent emotion classification."""
+
+        return self.latest_emotion
+
     def _classify_window(self, start, end, text):
-        """Classify and print the emotion of a lyrics window."""
+        """Classify and return the emotion of a lyrics window."""
 
         emotions = analyse_emotion(
             self.classifier,
@@ -111,3 +125,11 @@ class EmotionDecider:
                 f"  {emotion['label']}: "
                 f"{emotion['score']:.3f}"
             )
+
+        return {
+            "start": start,
+            "end": end,
+            "text": text,
+            "label": dominant["label"],
+            "score": float(dominant["score"]),
+        }

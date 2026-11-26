@@ -1,7 +1,6 @@
 
 """Camera module for hand tracking and gesture recognition."""
 
-# import socket
 import threading
 import time
 # from urllib.parse import urlparse
@@ -14,6 +13,9 @@ from .gestures import is_palm_open
 from .detection import HandDetector
 from .movement_tracker import MovementTracker
 from .face_detection import FaceDetector
+from .gaze_tracker import GazeTracker
+
+from ..integration.sensor_manager import SensorManager
 
 PROCESS_EVERY_N = 2
 
@@ -131,8 +133,14 @@ PROCESS_EVERY_N = 2
 #         self.running = False
 
 
-def main():
-    """Main function to run the hand tracking and gesture recognition."""
+def main(sensor_manager=None, stop_event=None):
+    """Run visual sensing and publish measurements to shared sensor state."""
+
+    # Create these only when running this module independently.
+    if sensor_manager is None:
+        sensor_manager = SensorManager()
+    if stop_event is None:
+        stop_event = threading.Event()
 
     # ESP32 camera
     # camera = ESP32Stream("http://192.168.0.62/stream")
@@ -149,6 +157,7 @@ def main():
     face_detector = FaceDetector()
     wave_detector = WaveDetector()
     movement_tracker = MovementTracker(window_seconds=1.0)
+    gaze_tracker = GazeTracker()
     start_time = time.monotonic()
     new_frame_counter = 0
 
@@ -158,6 +167,7 @@ def main():
     last_wave_text = False
     last_movement_data = None
     last_face_data = None
+    last_gaze_data = None
 
     fps_counter = 0
     fps_timer = time.monotonic()
@@ -169,7 +179,7 @@ def main():
 
         print("Larobot hand tracking started! Press Q to quit.")
 
-        while True:
+        while not stop_event.is_set():
             success, frame = camera.read()
 
             if not success:
@@ -186,6 +196,7 @@ def main():
                 last_hand_landmarks_list = results.hand_landmarks
                 last_face_data = face_detector.detect(frame)
                 last_wave_text = False
+                last_gaze_data = gaze_tracker.detect(frame)
 
                 # Update movement tracker
                 if last_hand_landmarks_list:
@@ -201,16 +212,74 @@ def main():
                         timestamp_ms / 1000.0
                     )
 
+                # Extract latest visual measurements.
+                hand_detected = bool(last_hand_landmarks_list)
+
+                palm_open = (
+                    is_palm_open(last_hand_landmarks_list[0])
+                    if hand_detected
+                    else False
+                )
+
+                wave_detected = False
+
                 for hand_landmarks in last_hand_landmarks_list:
                     if is_palm_open(hand_landmarks):
                         middle_finger = hand_landmarks[12]
+
                         if wave_detector.update(
-                            middle_finger.x, middle_finger.y, timestamp_ms / 1000.0
+                            middle_finger.x,
+                            middle_finger.y,
+                            timestamp_ms / 1000.0
                         ):
                             print("Wave detected!")
                             last_wave_text = True
+                            wave_detected = True
                     else:
                         wave_detector.positions.clear()
+
+                person_present = (
+                    bool(last_face_data)
+                    and last_face_data.get("person_present", False)
+                )
+
+                gaze_state = None
+                head_yaw = None
+
+                if last_gaze_data and last_gaze_data.get("face_detected"):
+                    gaze_state = last_gaze_data.get("gaze_state")
+                    head_yaw = last_gaze_data.get("head_yaw")
+
+                movement_intensity = (
+                    last_movement_data.get("movement_intensity")
+                    if last_movement_data
+                    else None
+                )
+
+                hand_x = (
+                    last_movement_data.get("hand_x")
+                    if last_movement_data
+                    else None
+                )
+
+                hand_y = (
+                    last_movement_data.get("hand_y")
+                    if last_movement_data
+                    else None
+                )
+
+                # Publish visual measurements to shared sensor state.
+                sensor_manager.update_visual(
+                    person_present=person_present,
+                    gaze_state=gaze_state,
+                    head_yaw=head_yaw,
+                    hand_detected=hand_detected,
+                    hand_x=hand_x,
+                    hand_y=hand_y,
+                    movement_intensity=movement_intensity,
+                    palm_open=palm_open,
+                    wave_detected=wave_detected,
+                )
 
             # Draw overlay using the most recent inference result
             height, width, _ = frame.shape
@@ -307,15 +376,33 @@ def main():
             cv2.putText(frame, f"FPS: {fps:.1f}", (width - 150, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
+            # Display gaze state
+            if last_gaze_data and last_gaze_data["face_detected"]:
+                gaze_state = last_gaze_data["gaze_state"]
+
+                cv2.putText(
+                    frame,
+                    f"Gaze: {gaze_state}",
+                    (30, 130),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (0, 255, 255),
+                    2,
+                )
+
             cv2.imshow("Larobot Hand Tracking", frame)
 
             if cv2.waitKey(1) & 0xFF == ord("q"):
+                stop_event.set()
                 break
 
     finally:
+        # Also stop the audio pipeline when the camera exits or fails.
+        stop_event.set()
         camera.release()
         detector.close()
         face_detector.close()
+        gaze_tracker.close()
         cv2.destroyAllWindows()
 
 
