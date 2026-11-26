@@ -1,9 +1,10 @@
 
 """Camera module for hand tracking and gesture recognition."""
 
+import socket
 import threading
 import time
-# from urllib.parse import urlparse
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
@@ -177,7 +178,7 @@ def main(sensor_manager=None, stop_event=None):
         print("Larobot hand tracking started! Press Q to quit.")
 
         while not stop_event.is_set():
-            success, frame = camera.read()
+            success, frame, _ = camera.read()
 
             if not success:
                 time.sleep(0.05)
