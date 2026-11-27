@@ -2,15 +2,20 @@
 """Main entry point for the Larobot sensing system."""
 
 import logging
+import os
 import threading
 
 from src.integration.sensor_logger import (
     OUTPUT_FILE,
     run_sensor_logger,
 )
+from src.integration.oled_client import DEFAULT_PORT, OLEDClient
 from src.integration.sensor_manager import SensorManager
 from src.audio.feature_logger import main as run_audio
 from src.camera.camera import main as run_camera
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def main():
@@ -24,12 +29,36 @@ def main():
     # Shared sensor state for both pipelines.
     sensor_manager = SensorManager()
 
+    oled_client = None
+    oled_host = "192.168.0.20"
+    if oled_host:
+        try:
+            oled_client = OLEDClient(oled_host)
+        except (OSError, ValueError) as error:
+            _LOGGER.error("OLED output disabled: %s", error)
+    else:
+        _LOGGER.info(
+            "OLED output disabled; set LAROBOT_OLED_HOST to the ESP32 IP"
+        )
+
     # Shared shutdown signal.
     stop_event = threading.Event()
+
+    sensor_logger_kwargs = {}
+    if oled_client is not None:
+        _LOGGER.info(
+            "OLED output enabled for %s:%d",
+            oled_host,
+            DEFAULT_PORT,
+        )
+        sensor_logger_kwargs["on_behaviour_update"] = (
+            oled_client.send_behaviour
+        )
 
     sensor_logger_thread = threading.Thread(
         target=run_sensor_logger,
         args=(sensor_manager, stop_event),
+        kwargs=sensor_logger_kwargs,
         name="SensorLogger",
         daemon=True,
     )
@@ -68,6 +97,9 @@ def main():
 
         if sensor_logger_thread.is_alive():
             sensor_logger_thread.join()
+
+        if oled_client is not None:
+            oled_client.close()
 
         print("Larobot sensing system stopped.")
 

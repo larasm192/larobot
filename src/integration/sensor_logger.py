@@ -136,8 +136,9 @@ def run_sensor_logger(
     behaviour_engine=None,
     output_file=OUTPUT_FILE,
     interval_seconds=LOG_INTERVAL_SECONDS,
+    on_behaviour_update=None,
 ):
-    """Start a fresh CSV and write changed snapshots outside sensing threads."""
+    """Log sensor state and publish behaviour outside sensing threads."""
 
     if behaviour_engine is None:
         behaviour_engine = BehaviourEngine()
@@ -162,6 +163,9 @@ def run_sensor_logger(
                 transitions = behaviour_engine.update(snapshot)
                 behaviour = behaviour_engine.get_state()
                 signature = _snapshot_signature(snapshot, behaviour)
+
+                if on_behaviour_update is not None:
+                    on_behaviour_update(behaviour)
 
                 for transition in transitions:
                     _LOGGER.info(

@@ -12,6 +12,43 @@ from src.integration.sensor_manager import SensorManager
 
 
 class SensorLoggingTests(unittest.TestCase):
+    def test_logger_publishes_initial_and_updated_behaviour(self):
+        manager = SensorManager()
+        stop_event = threading.Event()
+        behaviours = []
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_file = Path(directory) / "sensor_log.csv"
+            logger_thread = threading.Thread(
+                target=run_sensor_logger,
+                args=(manager, stop_event),
+                kwargs={
+                    "output_file": output_file,
+                    "interval_seconds": 0.01,
+                    "on_behaviour_update": lambda state: behaviours.append(
+                        state["overall_behaviour"]
+                    ),
+                },
+            )
+            logger_thread.start()
+            time.sleep(0.03)
+            manager.update_audio(
+                lyric_emotion="joy",
+                lyric_emotion_confidence=0.9,
+            )
+            time.sleep(0.03)
+            manager.update_audio(
+                lyric_emotion="joy",
+                lyric_emotion_confidence=0.9,
+            )
+            time.sleep(0.03)
+            stop_event.set()
+            logger_thread.join(timeout=2)
+
+        self.assertFalse(logger_thread.is_alive())
+        self.assertEqual(behaviours[0], "listening")
+        self.assertIn("happy", behaviours)
+
     def test_transition_rows_preserve_each_intermediate_behaviour(self):
         manager = SensorManager()
         behaviour_engine = BehaviourEngine()
@@ -20,19 +57,14 @@ class SensorLoggingTests(unittest.TestCase):
             lyric_emotion="joy",
             lyric_emotion_confidence=0.9,
         )
-        behaviour_engine.update(manager.get_snapshot())
-
-        manager.update_audio(
-            lyric_emotion="joy",
-            lyric_emotion_confidence=0.9,
-        )
+        emotion_transitions = behaviour_engine.update(manager.get_snapshot())
         manager.update_visual(wave_detected=True)
         snapshot = manager.get_snapshot()
-        transitions = behaviour_engine.update(snapshot)
+        wave_transitions = behaviour_engine.update(snapshot)
 
         rows = [
             _build_row(snapshot, behaviour_engine.get_state(), transition)
-            for transition in transitions
+            for transition in emotion_transitions + wave_transitions
         ]
 
         self.assertEqual(rows[0]["overall_behaviour"], "happy")

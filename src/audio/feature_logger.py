@@ -39,7 +39,7 @@ FEATURE_UPDATE_INTERVAL = 0.25
 TEMPO_UPDATE_INTERVAL = 2
 MIN_RMS = 0.0015
 BPM_INACTIVITY_DELAY_SECONDS = 1.5
-KNOWN_HALLUCINATIONS = {"thank you for watching", "see you in the next video"}
+KNOWN_HALLUCINATIONS = {"thank you for watching", "see you in the next video", "thank you very much for your time, and i'll see you in the next video"}
 
 audio_buffer = AudioRingBuffer(
     SAMPLE_RATE * AUDIO_BUFFER_SECONDS

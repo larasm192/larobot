@@ -25,19 +25,15 @@ def make_snapshot(
 
 
 class BehaviourEngineTests(unittest.TestCase):
-    def test_requires_confident_repeated_emotion_and_ignores_unknown_labels(self):
+    def test_updates_on_one_confident_emotion_and_ignores_unknown_labels(self):
         engine = BehaviourEngine()
 
-        self.assertEqual(
-            engine.update(make_snapshot(1, "joy", 0.9)),
-            [],
-        )
-        transitions = engine.update(make_snapshot(2, "joy", 0.9))
+        transitions = engine.update(make_snapshot(1, "joy", 0.35))
         self.assertEqual(len(transitions), 1)
         self.assertEqual(engine.get_state()["musical_response"], "happy")
 
-        engine.update(make_snapshot(3, "sadness", 0.4))
-        engine.update(make_snapshot(4, "sadness", 0.4))
+        engine.update(make_snapshot(3, "sadness", 0.34))
+        engine.update(make_snapshot(4, "sadness", 0.34))
         self.assertEqual(engine.get_state()["musical_response"], "happy")
 
         engine.update(make_snapshot(5, "unmapped", 0.95))
@@ -46,9 +42,8 @@ class BehaviourEngineTests(unittest.TestCase):
 
     def test_wave_acknowledgement_does_not_replace_musical_response(self):
         engine = BehaviourEngine()
-        engine.update(make_snapshot(1, "joy", 0.9))
-
-        transitions = engine.update(
+        emotion_transitions = engine.update(make_snapshot(1, "joy", 0.9))
+        wave_transitions = engine.update(
             make_snapshot(2, "joy", 0.9, wave_detected=True)
         )
 
@@ -60,12 +55,12 @@ class BehaviourEngineTests(unittest.TestCase):
             "acknowledging + happy",
         )
         self.assertEqual(
-            transitions[0]["trigger"],
+            emotion_transitions[0]["trigger"],
             "lyric_emotion=joy, confidence=0.900",
         )
-        self.assertEqual(transitions[0]["overall_behaviour"], "happy")
+        self.assertEqual(emotion_transitions[0]["overall_behaviour"], "happy")
         self.assertEqual(
-            transitions[1]["overall_behaviour"],
+            wave_transitions[0]["overall_behaviour"],
             "acknowledging + happy",
         )
 
