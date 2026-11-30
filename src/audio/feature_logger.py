@@ -331,7 +331,7 @@ def emotion_worker(
     _LOGGER.info("Emotion worker stopped")
 
 
-def main(sensor_manager=None, stop_event=None):
+def main(sensor_manager=None, stop_event=None, on_bpm_update=None):
     """Run audio sensing, optionally using shared sensor state and shutdown."""
 
     # Create these only when running this module independently.
@@ -464,6 +464,10 @@ def main(sensor_manager=None, stop_event=None):
                     bpm=latest_bpm,
                     bpm_confidence=confidence,
                 )
+
+                if on_bpm_update is not None:
+                    on_bpm_update(latest_bpm)
+
                 tempo_measurements_changed = False
 
             sensor_manager.update_audio(**audio_measurements)

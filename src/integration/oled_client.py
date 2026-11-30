@@ -4,6 +4,7 @@ import ipaddress
 import logging
 import socket
 from collections.abc import Mapping
+from typing import Optional
 
 
 DEFAULT_PORT = 10000
@@ -48,6 +49,7 @@ class OLEDClient:
         self.port = port
         self._address = (self.host, self.port)
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._last_bpm = None
         try:
             self._socket.setblocking(False)
         except OSError:
@@ -92,6 +94,38 @@ class OLEDClient:
 
         self._last_expression = expression
         _LOGGER.debug("Sent OLED expression %s", expression)
+        return True
+
+    def send_bpm(self, bpm: Optional[float]) -> bool:
+        """Send a changed BPM estimate to the ESP32."""
+
+        # None or invalid BPM means music is inactive.
+        if bpm is None or bpm <= 0:
+            bpm = 0.0
+
+        # Avoid repeatedly transmitting the same value.
+        if bpm == self._last_bpm:
+            return True
+
+        payload = f"BPM:{bpm:.1f}".encode("ascii")
+
+        try:
+            sent = self._socket.sendto(payload, self._address)
+        except OSError as error:
+            _LOGGER.warning(
+                "Unable to send BPM to %s:%d: %s",
+                self.host,
+                self.port,
+                error,
+            )
+            return False
+
+        if sent != len(payload):
+            return False
+
+        self._last_bpm = bpm
+        _LOGGER.debug("Sent BPM %.1f", bpm)
+
         return True
 
     def close(self):

@@ -1,3 +1,4 @@
+
 #include <Adafruit_GFX.h>
 #include <Adafruit_SH110X.h>
 #include <Arduino.h>
@@ -7,6 +8,8 @@
 
 #include <ctype.h>
 #include <string.h>
+#include <stdlib.h>
+#include <math.h>
 
 #include "animation.h"
 #include "face.h"
@@ -30,6 +33,10 @@ ServoController servoController;
 bool displayReady = false;
 bool udpListening = false;
 unsigned long lastWifiAttempt = 0;
+
+// --------------------------------------------------
+// Expression parsing
+// --------------------------------------------------
 
 bool parseExpression(char *command, Expression &expression)
 {
@@ -69,73 +76,147 @@ bool parseExpression(char *command, Expression &expression)
   {
     return false;
   }
+
   return true;
 }
+
+// --------------------------------------------------
+// BPM parsing
+// Expected format: BPM:120
+// --------------------------------------------------
+
+bool parseBPM(char *command, float &bpm)
+{
+  if (strncmp(command, "BPM:", 4) != 0)
+  {
+    return false;
+  }
+
+  char *endPointer;
+  float parsedBPM = strtof(command + 4, &endPointer);
+
+  if (endPointer == command + 4 ||
+      *endPointer != '\0' ||
+      !isfinite(parsedBPM))
+  {
+    Serial.println("Invalid BPM command");
+    return true;
+  }
+
+  if (parsedBPM < 0)
+  {
+    Serial.println("Ignored negative BPM");
+    return true;
+  }
+
+  bpm = parsedBPM;
+
+  return true;
+}
+
+// --------------------------------------------------
+// UDP command reception
+// --------------------------------------------------
 
 void receiveCommand()
 {
   const int packetSize = udp.parsePacket();
+
   if (packetSize <= 0)
   {
     return;
   }
 
   char command[20];
+
   if (packetSize >= static_cast<int>(sizeof(command)))
   {
     while (udp.available())
     {
       udp.read();
     }
-    Serial.println("Ignored oversized OLED command");
+
+    Serial.println("Ignored oversized command");
     return;
   }
 
   const int bytesRead = udp.read(
-      reinterpret_cast<uint8_t *>(command), sizeof(command) - 1);
+      reinterpret_cast<uint8_t *>(command),
+      sizeof(command) - 1);
+
   if (bytesRead != packetSize)
   {
-    Serial.println("Unable to read complete OLED command");
+    Serial.println("Unable to read complete command");
     return;
   }
+
   command[bytesRead] = '\0';
 
+  // Remove leading and trailing whitespace.
   int start = 0;
+
   while (command[start] != '\0' &&
          isspace(static_cast<unsigned char>(command[start])))
   {
     ++start;
   }
+
   int end = bytesRead;
+
   while (end > start &&
          isspace(static_cast<unsigned char>(command[end - 1])))
   {
     command[--end] = '\0';
   }
+
   if (start > 0)
   {
     memmove(command, command + start, end - start + 1);
   }
+
+  // Convert command to uppercase.
   for (int index = 0; command[index] != '\0'; ++index)
   {
     command[index] = static_cast<char>(
         toupper(static_cast<unsigned char>(command[index])));
   }
 
+  // Check for BPM command first.
+  float bpm;
+
+  if (parseBPM(command, bpm))
+  {
+    if (bpm >= 0)
+    {
+      servoController.setBPM(bpm);
+
+      Serial.print("Received BPM: ");
+      Serial.println(bpm);
+    }
+
+    return;
+  }
+
+  // Otherwise, interpret it as an expression.
   Expression expression;
+
   if (!parseExpression(command, expression))
   {
-    Serial.print("Ignored invalid OLED command: ");
+    Serial.print("Ignored invalid command: ");
     Serial.println(command);
     return;
   }
 
-  // Only trigger a motor movement when the expression actually changes.
   if (animation.setExpression(expression))
   {
-    servoController.onExpression(expression);
+    Serial.print("Expression changed: ");
+    Serial.println(command);
   }
 }
+
+// --------------------------------------------------
+// Wi-Fi management
+// --------------------------------------------------
 
 void maintainWifi(unsigned long currentTime)
 {
@@ -146,8 +227,10 @@ void maintainWifi(unsigned long currentTime)
       if (udp.begin(UDP_PORT))
       {
         udpListening = true;
+
         Serial.print("OLED UDP listening on port ");
         Serial.println(UDP_PORT);
+
         Serial.print("ESP32 IP: ");
         Serial.println(WiFi.localIP());
       }
@@ -156,6 +239,7 @@ void maintainWifi(unsigned long currentTime)
         Serial.println("Unable to start OLED UDP listener");
       }
     }
+
     return;
   }
 
@@ -168,15 +252,22 @@ void maintainWifi(unsigned long currentTime)
   if (currentTime - lastWifiAttempt >= WIFI_RECONNECT_INTERVAL_MS)
   {
     lastWifiAttempt = currentTime;
+
     Serial.println("Wi-Fi disconnected; attempting reconnect");
+
     WiFi.reconnect();
   }
 }
 
+// --------------------------------------------------
+// Setup
+// --------------------------------------------------
+
 void setup()
 {
   Serial.begin(115200);
-  Wire.begin(21, 22);
+
+  Wire.begin(21, 22);2
 
   servoController.begin();
 
@@ -187,19 +278,27 @@ void setup()
   else
   {
     displayReady = true;
+
     randomSeed(micros());
+
     animation.begin();
   }
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
   lastWifiAttempt = millis();
 }
+
+// --------------------------------------------------
+// Main loop
+// --------------------------------------------------
 
 void loop()
 {
   const unsigned long currentTime = millis();
+
   maintainWifi(currentTime);
 
   if (udpListening)
@@ -212,7 +311,7 @@ void loop()
     animation.update(currentTime);
   }
 
-  // Non-blocking servo update. Does not pause OLED animation or UDP handling.
+  // Continuously update BPM-driven servo movement.
   servoController.update(currentTime);
 
   yield();

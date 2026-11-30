@@ -1,4 +1,6 @@
+
 #include "servo.h"
+#include <math.h>
 
 void ServoController::begin()
 {
@@ -11,37 +13,52 @@ void ServoController::begin()
     return;
   }
 
-  motor.write(NEUTRAL_ANGLE);
+  motor.write(CENTRE_ANGLE);
   Serial.println("Servo ready on GPIO 18");
 }
 
-void ServoController::onExpression(Expression expression)
+void ServoController::setBPM(float bpm)
+{
+  if (servoChannel == -1 || bpm <= 0)
+  {
+    currentBPM = 0;
+    return;
+  }
+
+  currentBPM = constrain(bpm, MIN_BPM, MAX_BPM);
+}
+
+void ServoController::update(unsigned long currentTime)
 {
   if (servoChannel == -1)
   {
     return;
   }
 
-  // A small nod acknowledges positive/high-energy reactions.
-  if (expression == Expression::Happy ||
-      expression == Expression::Excited)
+  if (currentBPM <= 0)
   {
-    motor.write(NOD_ANGLE);
-    nodActive = true;
-    returnAt = millis() + NOD_DURATION_MS;
+    motor.write(CENTRE_ANGLE);
+    return;
   }
-}
 
-void ServoController::update(unsigned long currentTime)
-{
-  if (servoChannel == -1 || !nodActive)
+  if (currentTime - lastUpdate < UPDATE_INTERVAL_MS)
   {
     return;
   }
 
-  if (static_cast<long>(currentTime - returnAt) >= 0)
-  {
-    motor.write(NEUTRAL_ANGLE);
-    nodActive = false;
-  }
+  lastUpdate = currentTime;
+
+  // One complete sway cycle every two beats
+  float cycleDuration = 120000.0f / currentBPM;
+
+  float phase = fmod(
+                    currentTime,
+                    cycleDuration) /
+                cycleDuration;
+
+  // Smooth oscillation between left and right
+  float angle = CENTRE_ANGLE +
+                SWAY_AMPLITUDE * sin(2.0f * PI * phase);
+
+  motor.write((int)angle);
 }

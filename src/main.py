@@ -67,6 +67,11 @@ def main():
     audio_thread = threading.Thread(
         target=run_audio,
         args=(sensor_manager, stop_event),
+        kwargs={
+            "on_bpm_update": (
+                oled_client.send_bpm if oled_client is not None else None
+            )
+        },
         name="AudioPipeline",
         daemon=True,
     )
