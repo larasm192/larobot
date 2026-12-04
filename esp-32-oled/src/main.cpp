@@ -197,6 +197,12 @@ void receiveCommand()
     return;
   }
 
+  if (strcmp(command, "WAVE") == 0)
+  {
+    servoController.triggerWave();
+    return;
+  }
+
   // Otherwise, interpret it as an expression.
   Expression expression;
 
@@ -267,7 +273,7 @@ void setup()
 {
   Serial.begin(115200);
 
-  Wire.begin(21, 22);2
+  Wire.begin(21, 22);
 
   servoController.begin();
 

@@ -28,16 +28,23 @@ void ServoController::setBPM(float bpm)
   currentBPM = constrain(bpm, MIN_BPM, MAX_BPM);
 }
 
-void ServoController::update(unsigned long currentTime)
+void ServoController::triggerWave()
 {
   if (servoChannel == -1)
   {
     return;
   }
 
-  if (currentBPM <= 0)
+  waveActive = true;
+  waveStartTime = millis();
+
+  Serial.println("Servo wave triggered!");
+}
+
+void ServoController::update(unsigned long currentTime)
+{
+  if (servoChannel == -1)
   {
-    motor.write(CENTRE_ANGLE);
     return;
   }
 
@@ -48,7 +55,36 @@ void ServoController::update(unsigned long currentTime)
 
   lastUpdate = currentTime;
 
-  // One complete sway cycle every two beats
+  // Wave animation takes priority over BPM sway
+  if (waveActive)
+  {
+    unsigned long elapsed = currentTime - waveStartTime;
+    unsigned long waveDuration = WAVE_PERIOD_MS * WAVE_CYCLES;
+
+    if (elapsed >= waveDuration)
+    {
+      waveActive = false;
+      motor.write(CENTRE_ANGLE);
+      Serial.println("Servo wave finished");
+      return;
+    }
+
+    float phase = (float)elapsed / WAVE_PERIOD_MS;
+
+    float angle = CENTRE_ANGLE +
+                  WAVE_AMPLITUDE * sin(2.0f * PI * phase);
+
+    motor.write((int)angle);
+    return;
+  }
+
+  // Normal BPM-driven sway
+  if (currentBPM <= 0)
+  {
+    motor.write(CENTRE_ANGLE);
+    return;
+  }
+
   float cycleDuration = 120000.0f / currentBPM;
 
   float phase = fmod(
@@ -56,7 +92,6 @@ void ServoController::update(unsigned long currentTime)
                     cycleDuration) /
                 cycleDuration;
 
-  // Smooth oscillation between left and right
   float angle = CENTRE_ANGLE +
                 SWAY_AMPLITUDE * sin(2.0f * PI * phase);
 
