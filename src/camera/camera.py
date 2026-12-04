@@ -256,7 +256,7 @@ def main(sensor_manager=None, stop_event=None):
     detector = HandDetector()
     face_detector = FaceDetector()
     wave_detector = WaveDetector()
-    movement_tracker = MovementTracker(window_seconds=1.0)
+    movement_tracker = MovementTracker()
     gaze_tracker = GazeTracker()
     start_time = time.monotonic()
     new_frame_counter = 0
@@ -354,12 +354,6 @@ def main(sensor_manager=None, stop_event=None):
                     gaze_state = last_gaze_data.get("gaze_state")
                     head_yaw = last_gaze_data.get("head_yaw")
 
-                movement_intensity = (
-                    last_movement_data.get("movement_intensity")
-                    if last_movement_data
-                    else None
-                )
-
                 hand_x = (
                     last_movement_data.get("hand_x")
                     if last_movement_data
@@ -380,7 +374,6 @@ def main(sensor_manager=None, stop_event=None):
                     hand_detected=hand_detected,
                     hand_x=hand_x,
                     hand_y=hand_y,
-                    movement_intensity=movement_intensity,
                     palm_open=palm_open,
                     wave_detected=wave_detected,
                 )
@@ -444,7 +437,6 @@ def main(sensor_manager=None, stop_event=None):
                 hand_x = last_movement_data["hand_x"]
                 hand_y = last_movement_data["hand_y"]
                 velocity = last_movement_data["velocity"]
-                intensity = last_movement_data["movement_intensity"]
 
                 cv2.putText(
                     frame,
@@ -467,15 +459,6 @@ def main(sensor_manager=None, stop_event=None):
                         2
                     )
 
-                cv2.putText(
-                    frame,
-                    f"Movement intensity: {intensity:.3f}",
-                    (30, 210),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
-                    (255, 255, 0),
-                    2
-                )
 
             cv2.putText(frame, f"FPS: {fps:.1f}", (width - 150, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)

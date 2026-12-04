@@ -1,12 +1,26 @@
 import unittest
 
+import numpy as np
+
 from src.audio.feature_logger import (
     _log_rms_state,
+    calculate_features,
     is_known_hallucination,
 )
 
 
 class KnownHallucinationTests(unittest.TestCase):
+    def test_calculate_features_only_publishes_rms_and_activity(self):
+        samples = np.zeros(16000, dtype=np.float32)
+
+        self.assertEqual(
+            calculate_features(samples),
+            {
+                "rms": 0.0,
+                "active": False,
+            },
+        )
+
     def test_filters_thank_you_for_watching_with_punctuation_and_case(self):
         self.assertTrue(
             is_known_hallucination("  Thank you for watching! ")

@@ -1,21 +1,17 @@
 
-"""Track hand position and movement intensity from hand landmarks."""
+"""Track hand position and velocity from hand landmarks."""
 
-from collections import deque
 import math
 
 class MovementTracker:
-    """Calculate hand position, velocity and movement intensity."""
+    """Calculate hand position and velocity."""
 
-    def __init__(self, window_seconds=1.0):
-        self.window_seconds = window_seconds
-        self.positions = deque()
+    def __init__(self):
         self.previous_position = None
         self.previous_timestamp = None
 
     def reset(self):
         """Reset tracking when no hand is detected."""
-        self.positions.clear()
         self.previous_position = None
         self.previous_timestamp = None
 
@@ -28,8 +24,7 @@ class MovementTracker:
             timestamp: Current timestamp in seconds.
 
         Returns:
-            Dictionary containing hand position, velocity and
-            movement intensity.
+            Dictionary containing hand position and velocity.
         """
 
         # No hand detected
@@ -42,7 +37,6 @@ class MovementTracker:
                 "hand_x": None,
                 "hand_y": None,
                 "velocity": None,
-                "movement_intensity": None,
             }
 
         # Calculate the centre of the hand using all 21 landmarks
@@ -68,30 +62,10 @@ class MovementTracker:
         self.previous_position = (hand_x, hand_y)
         self.previous_timestamp = timestamp
 
-        # Store valid velocity measurements
-        if velocity is not None:
-            self.positions.append((timestamp, velocity))
-
-        # Keep only measurements within the rolling time window
-        while (
-            self.positions
-            and timestamp - self.positions[0][0] > self.window_seconds
-        ):
-            self.positions.popleft()
-
-        # Calculate average velocity over the window
-        if self.positions:
-            movement_intensity = sum(
-                speed for _, speed in self.positions
-            ) / len(self.positions)
-        else:
-            movement_intensity = 0.0
-
         return {
             "timestamp": timestamp,
             "hand_detected": True,
             "hand_x": hand_x,
             "hand_y": hand_y,
             "velocity": velocity,
-            "movement_intensity": movement_intensity,
         }

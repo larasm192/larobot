@@ -7,11 +7,25 @@ import unittest
 from pathlib import Path
 
 from src.integration.behaviour_engine import BehaviourEngine
-from src.integration.sensor_logger import _build_row, run_sensor_logger
+from src.integration.sensor_logger import (
+    FIELDNAMES,
+    _build_row,
+    run_sensor_logger,
+)
 from src.integration.sensor_manager import SensorManager
 
 
 class SensorLoggingTests(unittest.TestCase):
+    def test_removed_measurements_are_not_sensor_fields_or_csv_columns(self):
+        snapshot = SensorManager().get_snapshot()
+
+        self.assertNotIn("onset_strength", vars(snapshot.audio))
+        self.assertNotIn("spectral_centroid", vars(snapshot.audio))
+        self.assertNotIn("movement_intensity", vars(snapshot.visual))
+        self.assertNotIn("onset_strength", FIELDNAMES)
+        self.assertNotIn("spectral_centroid", FIELDNAMES)
+        self.assertNotIn("movement_intensity", FIELDNAMES)
+
     def test_logger_publishes_initial_and_updated_behaviour(self):
         manager = SensorManager()
         stop_event = threading.Event()

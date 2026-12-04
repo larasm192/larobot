@@ -19,8 +19,6 @@ class AudioSensorData:
 
     # Acoustic features
     rms: Optional[float] = None
-    onset_strength: Optional[float] = None
-    spectral_centroid: Optional[float] = None
 
     # Musical features
     bpm: Optional[float] = None
@@ -60,7 +58,6 @@ class VisualSensorData:
     hand_detected: Optional[bool] = None
     hand_x: Optional[float] = None
     hand_y: Optional[float] = None
-    movement_intensity: Optional[float] = None
 
     # Gesture recognition
     palm_open: Optional[bool] = None

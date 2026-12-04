@@ -16,8 +16,6 @@ _LOGGER = logging.getLogger(__name__)
 
 _AUDIO_VALUE_FIELDS = (
     "rms",
-    "onset_strength",
-    "spectral_centroid",
     "bpm",
     "bpm_confidence",
     "active",
@@ -32,7 +30,6 @@ _VISUAL_VALUE_FIELDS = (
     "hand_detected",
     "hand_x",
     "hand_y",
-    "movement_intensity",
     "palm_open",
     "wave_detected",
 )

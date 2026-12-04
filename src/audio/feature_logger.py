@@ -56,25 +56,11 @@ def calculate_features(samples):
     if rms < MIN_RMS:
         return {
             "rms": rms,
-            "onset_strength": 0.0,
-            "spectral_centroid": 0.0,
             "active": False,
         }
 
-    onset = librosa.onset.onset_strength(
-        y=samples,
-        sr=SAMPLE_RATE,
-    )
-
-    centroid = librosa.feature.spectral_centroid(
-        y=samples,
-        sr=SAMPLE_RATE,
-    )
-
     return {
         "rms": rms,
-        "onset_strength": float(np.mean(onset)),
-        "spectral_centroid": float(np.mean(centroid)),
         "active": True,
     }
 
@@ -455,8 +441,6 @@ def main(sensor_manager=None, stop_event=None):
 
             audio_measurements = {
                 "rms": features["rms"],
-                "onset_strength": features["onset_strength"],
-                "spectral_centroid": features["spectral_centroid"],
                 "active": features["active"],
             }
             if tempo_measurements_changed:

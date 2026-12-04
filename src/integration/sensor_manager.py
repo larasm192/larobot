@@ -16,8 +16,6 @@ from .sensor_data import (
 _AUDIO_TIMESTAMP_GROUPS = {
     "features": {
         "rms",
-        "onset_strength",
-        "spectral_centroid",
         "active",
     },
     "tempo": {"bpm", "bpm_confidence"},
