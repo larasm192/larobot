@@ -30,7 +30,7 @@ def main():
     sensor_manager = SensorManager()
 
     oled_client = None
-    oled_host = "192.168.0.20"
+    oled_host = os.environ.get("LAROBOT_OLED_HOST", "192.168.0.20")
     if oled_host:
         try:
             oled_client = OLEDClient(oled_host)
@@ -67,11 +67,6 @@ def main():
     audio_thread = threading.Thread(
         target=run_audio,
         args=(sensor_manager, stop_event),
-        kwargs={
-            "on_bpm_update": (
-                oled_client.send_bpm if oled_client is not None else None
-            )
-        },
         name="AudioPipeline",
         daemon=True,
     )

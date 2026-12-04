@@ -58,6 +58,7 @@ FIELDNAMES = (
     *_VISUAL_VALUE_FIELDS,
     "musical_response",
     "social_response",
+    "movement_response",
     "overall_behaviour",
     "transition_timestamp_utc",
     "transition_monotonic_time",

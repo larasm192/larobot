@@ -4,24 +4,35 @@
 
 void ServoController::begin()
 {
-  motor.setPeriodHertz(50);
-  servoChannel = motor.attach(SERVO_PIN, 500, 2400);
+  bool allServosAttached = true;
 
-  if (servoChannel == -1)
+  for (int index = 0; index < SERVO_COUNT; ++index)
   {
-    Serial.println("Servo attach failed; motor output disabled");
-    return;
+    motors[index].setPeriodHertz(50);
+    motors[index].attach(servoPins[index], 500, 2400);
+
+    if (!motors[index].attached())
+    {
+      allServosAttached = false;
+      Serial.print("Servo attach failed on GPIO ");
+      Serial.println(servoPins[index]);
+      continue;
+    }
+
+    writeAngle(index, neutralAngles[index]);
   }
 
-  motor.write(CENTRE_ANGLE);
-  Serial.println("Servo ready on GPIO 18");
+  if (allServosAttached)
+  {
+    Serial.println("Both servos ready on GPIO 18 and GPIO 19");
+  }
 }
 
 void ServoController::setBPM(float bpm)
 {
-  if (servoChannel == -1 || bpm <= 0)
+  if (bpm <= 0.0f)
   {
-    currentBPM = 0;
+    currentBPM = 0.0f;
     return;
   }
 
@@ -30,70 +41,97 @@ void ServoController::setBPM(float bpm)
 
 void ServoController::triggerWave()
 {
-  if (servoChannel == -1)
-  {
-    return;
-  }
-
-  waveActive = true;
-  waveStartTime = millis();
-
+  beginMovement(Mode::Waving, millis());
   Serial.println("Servo wave triggered!");
+}
+
+void ServoController::startDance()
+{
+  beginMovement(Mode::Dancing, millis());
+  Serial.println("Servo dance started");
+}
+
+void ServoController::stopMovement()
+{
+  mode = Mode::Idle;
+  writeNeutral();
+  Serial.println("Servo movement stopped");
+}
+
+void ServoController::beginMovement(Mode nextMode, unsigned long currentTime)
+{
+  writeNeutral();
+  mode = nextMode;
+  modeStartTime = currentTime;
+  lastUpdateTime = currentTime - UPDATE_INTERVAL_MS;
 }
 
 void ServoController::update(unsigned long currentTime)
 {
-  if (servoChannel == -1)
+  if (currentTime - lastUpdateTime < UPDATE_INTERVAL_MS)
   {
     return;
   }
 
-  if (currentTime - lastUpdate < UPDATE_INTERVAL_MS)
+  lastUpdateTime = currentTime;
+
+  if (mode == Mode::Idle)
   {
     return;
   }
 
-  lastUpdate = currentTime;
+  unsigned long period = mode == Mode::Waving
+                             ? WAVE_PERIOD_MS
+                             : DANCE_PERIOD_MS;
+  unsigned long elapsed = currentTime - modeStartTime;
 
-  // Wave animation takes priority over BPM sway
-  if (waveActive)
+  if (mode == Mode::Waving &&
+      elapsed >= WAVE_PERIOD_MS * WAVE_CYCLES)
   {
-    unsigned long elapsed = currentTime - waveStartTime;
-    unsigned long waveDuration = WAVE_PERIOD_MS * WAVE_CYCLES;
-
-    if (elapsed >= waveDuration)
-    {
-      waveActive = false;
-      motor.write(CENTRE_ANGLE);
-      Serial.println("Servo wave finished");
-      return;
-    }
-
-    float phase = (float)elapsed / WAVE_PERIOD_MS;
-
-    float angle = CENTRE_ANGLE +
-                  WAVE_AMPLITUDE * sin(2.0f * PI * phase);
-
-    motor.write((int)angle);
+    mode = Mode::Idle;
+    writeNeutral();
+    Serial.println("Servo wave finished");
     return;
   }
 
-  // Normal BPM-driven sway
-  if (currentBPM <= 0)
+  const int amplitude = mode == Mode::Waving
+                            ? WAVE_AMPLITUDE
+                            : DANCE_AMPLITUDE;
+  const float phase = static_cast<float>(elapsed % period) / period;
+  const int offset = static_cast<int>(
+      lroundf(amplitude * sinf(2.0f * PI * phase)));
+  writeAngles(offset);
+}
+
+void ServoController::writeNeutral()
+{
+  for (int index = 0; index < SERVO_COUNT; ++index)
   {
-    motor.write(CENTRE_ANGLE);
+    writeAngle(index, neutralAngles[index]);
+  }
+}
+
+void ServoController::writeAngles(int offset)
+{
+  for (int index = 0; index < SERVO_COUNT; ++index)
+  {
+    writeAngle(index, neutralAngles[index] + offset);
+  }
+}
+
+void ServoController::writeAngle(int servoIndex, int angle)
+{
+  if (!motors[servoIndex].attached())
+  {
     return;
   }
 
-  float cycleDuration = 120000.0f / currentBPM;
+  const int safeAngle = constrain(angle, MIN_SAFE_ANGLE, MAX_SAFE_ANGLE);
+  if (safeAngle == lastWrittenAngles[servoIndex])
+  {
+    return;
+  }
 
-  float phase = fmod(
-                    currentTime,
-                    cycleDuration) /
-                cycleDuration;
-
-  float angle = CENTRE_ANGLE +
-                SWAY_AMPLITUDE * sin(2.0f * PI * phase);
-
-  motor.write((int)angle);
+  motors[servoIndex].write(safeAngle);
+  lastWrittenAngles[servoIndex] = safeAngle;
 }

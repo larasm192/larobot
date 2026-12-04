@@ -1,10 +1,9 @@
-"""Send behaviour expressions to the Larobot OLED controller over UDP."""
+"""Send expressions and servo commands to the Larobot ESP32 over UDP."""
 
 import ipaddress
 import logging
 import socket
 from collections.abc import Mapping
-from typing import Optional
 
 
 DEFAULT_PORT = 10000
@@ -21,6 +20,10 @@ _EXPRESSIONS = frozenset(
         "EXCITED",
     }
 )
+_MOVEMENT_COMMANDS = {
+    "idle": "STOP",
+    "dancing": "DANCE",
+}
 
 
 def expression_for_behaviour(behaviour: Mapping[str, object]) -> str:
@@ -41,41 +44,85 @@ def expression_for_behaviour(behaviour: Mapping[str, object]) -> str:
     return expression
 
 
+def movement_command_for_behaviour(
+    behaviour: Mapping[str, object],
+) -> str:
+    """Select a servo command, giving a wave acknowledgement priority."""
+
+    social_response = behaviour.get("social_response", "idle")
+    if social_response == "acknowledging":
+        return "WAVE"
+    if social_response != "idle":
+        raise ValueError(f"Unsupported social response: {social_response!r}")
+
+    movement_response = behaviour.get("movement_response", "idle")
+    if not isinstance(movement_response, str):
+        raise ValueError("Behaviour state has no movement_response string")
+    command = _MOVEMENT_COMMANDS.get(movement_response)
+    if command is None:
+        raise ValueError(
+            f"Unsupported movement response: {movement_response!r}"
+        )
+    return command
+
+
 class OLEDClient:
-    """Non-blocking UDP sender that suppresses repeated expressions."""
+    """Non-blocking UDP sender that suppresses repeated commands."""
 
     def __init__(self, host: str, port: int = DEFAULT_PORT):
         self.host = str(ipaddress.IPv4Address(host))
         self.port = port
         self._address = (self.host, self.port)
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._last_bpm = None
         try:
             self._socket.setblocking(False)
         except OSError:
             self._socket.close()
             raise
-        self._last_expression = None
+        self._last_commands = {"expression": None, "movement": None}
 
     def send_behaviour(self, behaviour: Mapping[str, object]) -> bool:
-        """Send a changed expression; leave failed sends eligible for retry."""
+        """Send changed face and movement commands, retrying failed sends."""
 
+        success = True
         try:
             expression = expression_for_behaviour(behaviour)
         except ValueError as error:
             _LOGGER.error("Cannot send OLED behaviour: %s", error)
-            return False
+            success = False
+        else:
+            success = self._send_command(
+                expression,
+                "expression",
+                "OLED",
+            ) and success
 
-        if expression == self._last_expression:
+        try:
+            movement_command = movement_command_for_behaviour(behaviour)
+        except ValueError as error:
+            _LOGGER.error("Cannot send servo behaviour: %s", error)
+            success = False
+        else:
+            success = self._send_command(
+                movement_command,
+                "movement",
+                "servo",
+            ) and success
+
+        return success
+
+    def _send_command(self, command: str, kind: str, label: str) -> bool:
+        if command == self._last_commands[kind]:
             return True
 
-        payload = expression.encode("ascii")
+        payload = command.encode("ascii")
         try:
             sent = self._socket.sendto(payload, self._address)
         except OSError as error:
             _LOGGER.warning(
-                "Unable to send OLED command %s to %s:%d: %s",
-                expression,
+                "Unable to send %s command %s to %s:%d: %s",
+                label,
+                command,
                 self.host,
                 self.port,
                 error,
@@ -84,7 +131,8 @@ class OLEDClient:
 
         if sent != len(payload):
             _LOGGER.warning(
-                "Incomplete OLED command send to %s:%d (%d of %d bytes)",
+                "Incomplete %s command send to %s:%d (%d of %d bytes)",
+                label,
                 self.host,
                 self.port,
                 sent,
@@ -92,40 +140,8 @@ class OLEDClient:
             )
             return False
 
-        self._last_expression = expression
-        _LOGGER.debug("Sent OLED expression %s", expression)
-        return True
-
-    def send_bpm(self, bpm: Optional[float]) -> bool:
-        """Send a changed BPM estimate to the ESP32."""
-
-        # None or invalid BPM means music is inactive.
-        if bpm is None or bpm <= 0:
-            bpm = 0.0
-
-        # Avoid repeatedly transmitting the same value.
-        if bpm == self._last_bpm:
-            return True
-
-        payload = f"BPM:{bpm:.1f}".encode("ascii")
-
-        try:
-            sent = self._socket.sendto(payload, self._address)
-        except OSError as error:
-            _LOGGER.warning(
-                "Unable to send BPM to %s:%d: %s",
-                self.host,
-                self.port,
-                error,
-            )
-            return False
-
-        if sent != len(payload):
-            return False
-
-        self._last_bpm = bpm
-        _LOGGER.debug("Sent BPM %.1f", bpm)
-
+        self._last_commands[kind] = command
+        _LOGGER.debug("Sent %s command %s", label, command)
         return True
 
     def close(self):

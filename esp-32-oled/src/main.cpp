@@ -80,37 +80,20 @@ bool parseExpression(char *command, Expression &expression)
   return true;
 }
 
-// --------------------------------------------------
-// BPM parsing
-// Expected format: BPM:120
-// --------------------------------------------------
-
-bool parseBPM(char *command, float &bpm)
+// BPM is retained for future work; it does not select a servo mode.
+bool parseBPM(const char *command, float &bpm)
 {
-  if (strncmp(command, "BPM:", 4) != 0)
-  {
-    return false;
-  }
-
   char *endPointer;
-  float parsedBPM = strtof(command + 4, &endPointer);
+  const float parsedBPM = strtof(command + 4, &endPointer);
 
   if (endPointer == command + 4 ||
       *endPointer != '\0' ||
       !isfinite(parsedBPM))
   {
-    Serial.println("Invalid BPM command");
-    return true;
-  }
-
-  if (parsedBPM < 0)
-  {
-    Serial.println("Ignored negative BPM");
-    return true;
+    return false;
   }
 
   bpm = parsedBPM;
-
   return true;
 }
 
@@ -181,25 +164,42 @@ void receiveCommand()
         toupper(static_cast<unsigned char>(command[index])));
   }
 
-  // Check for BPM command first.
-  float bpm;
-
-  if (parseBPM(command, bpm))
+  if (strncmp(command, "BPM:", 4) == 0)
   {
-    if (bpm >= 0)
+    float bpm;
+    if (!parseBPM(command, bpm))
     {
-      servoController.setBPM(bpm);
-
-      Serial.print("Received BPM: ");
-      Serial.println(bpm);
+      Serial.println("Invalid BPM command");
+      return;
     }
 
+    if (bpm < 0.0f)
+    {
+      Serial.println("Ignored negative BPM");
+      return;
+    }
+
+    servoController.setBPM(bpm);
+    Serial.print("Stored BPM for future use: ");
+    Serial.println(bpm);
     return;
   }
 
   if (strcmp(command, "WAVE") == 0)
   {
     servoController.triggerWave();
+    return;
+  }
+
+  if (strcmp(command, "DANCE") == 0)
+  {
+    servoController.startDance();
+    return;
+  }
+
+  if (strcmp(command, "STOP") == 0)
+  {
+    servoController.stopMovement();
     return;
   }
 
@@ -317,7 +317,7 @@ void loop()
     animation.update(currentTime);
   }
 
-  // Continuously update BPM-driven servo movement.
+  // Update servo motion without blocking display animation or UDP reception.
   servoController.update(currentTime);
 
   yield();

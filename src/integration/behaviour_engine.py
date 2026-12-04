@@ -1,4 +1,4 @@
-"""Map sensor state to musical and social behaviour responses."""
+"""Map sensor state to musical, social, and movement responses."""
 
 import math
 import time
@@ -17,14 +17,17 @@ EMOTION_RESPONSES = {
 MIN_EMOTION_CONFIDENCE = 0.35
 CONFIRMATION_WINDOWS = 1
 SOCIAL_ACKNOWLEDGEMENT_SECONDS = 2.0
+END_OF_SONG_QUIET_SECONDS = 3.0
+DANCE_DURATION_SECONDS = 5.0
 
 
 class BehaviourEngine:
-    """Keep music-driven expression separate from social acknowledgement."""
+    """Keep expressions, social acknowledgement, and movement independent."""
 
     def __init__(self):
         self.musical_response = "listening"
         self.social_response = "idle"
+        self.movement_response = "idle"
         self.overall_behaviour = "listening"
 
         self._last_emotion_timestamp = None
@@ -32,6 +35,10 @@ class BehaviourEngine:
         self._candidate_count = 0
         self._last_wave_detected = False
         self._social_until = 0.0
+        self._audio_was_active = False
+        self._quiet_since = None
+        self._end_of_song_triggered = False
+        self._dance_until = None
 
     def update(self, snapshot):
         """Update behaviour from one latest-value sensor snapshot."""
@@ -40,6 +47,7 @@ class BehaviourEngine:
         transitions = []
 
         self._update_emotion(snapshot.audio, now, transitions)
+        self._update_movement(snapshot.audio, now)
         self._update_wave(snapshot.visual, now, transitions)
 
         if self.social_response != "idle" and now >= self._social_until:
@@ -59,8 +67,51 @@ class BehaviourEngine:
         return {
             "musical_response": self.musical_response,
             "social_response": self.social_response,
+            "movement_response": self.movement_response,
             "overall_behaviour": self.overall_behaviour,
         }
+
+    def _update_movement(self, audio, now):
+        if audio.active is True:
+            self._audio_was_active = True
+            self._quiet_since = None
+            self._end_of_song_triggered = False
+            self._dance_until = None
+            self.movement_response = "idle"
+            return
+
+        if audio.active is not False:
+            self._quiet_since = None
+            self._finish_dance_if_due(now)
+            return
+
+        if not self._audio_was_active:
+            self._quiet_since = None
+            self.movement_response = "idle"
+            return
+
+        if self._end_of_song_triggered:
+            self._finish_dance_if_due(now)
+            self.movement_response = (
+                "dancing" if self._dance_until is not None else "idle"
+            )
+            return
+
+        if self._quiet_since is None:
+            self._quiet_since = now
+
+        quiet_duration = now - self._quiet_since
+        if quiet_duration >= END_OF_SONG_QUIET_SECONDS:
+            self._end_of_song_triggered = True
+            self._dance_until = now + DANCE_DURATION_SECONDS
+            self.movement_response = "dancing"
+        else:
+            self.movement_response = "idle"
+
+    def _finish_dance_if_due(self, now):
+        if self._dance_until is not None and now >= self._dance_until:
+            self._dance_until = None
+            self.movement_response = "idle"
 
     def _update_emotion(self, audio, now, transitions):
         timestamp = audio.emotion_timestamp
