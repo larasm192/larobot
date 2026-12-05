@@ -1,11 +1,8 @@
 #include "wifi_setup.h"
+#include "secrets.h"
 #include <Arduino.h>
 #include <WiFi.h>
 #include "esp_wifi.h"
-
-// Wi-Fi credentials
-static const char* ssid = "VM6822625";
-static const char* password = "W7psppuAthhy5fpb";
 
 // ---- Static IP configuration ----
 static IPAddress local_IP(192, 168, 0, 62);   // fixed IP for camera
@@ -19,7 +16,7 @@ void connectWiFi() {
         Serial.println("Static IP configuration failed!");
     }
 
-    WiFi.begin(ssid, password);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
 
