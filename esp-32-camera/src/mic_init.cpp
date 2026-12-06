@@ -14,7 +14,7 @@
 #define I2S_BUFFER_LEN  512
 
 // ---- UDP audio streaming target ----
-static const char *PC_IP = "192.168.0.147"; 
+static const char *PC_IP = "192.168.1.130"; 
 static const uint16_t PC_PORT = 9999; // must match the port used by the PC-side audio receiver
 
 static WiFiUDP udp;

@@ -1,8 +1,12 @@
 """Map sensor state to musical, social, and movement responses."""
 
+import logging
 import math
 import time
 from datetime import datetime, timezone
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 EMOTION_RESPONSES = {
@@ -47,7 +51,7 @@ class BehaviourEngine:
         transitions = []
 
         self._update_emotion(snapshot.audio, now, transitions)
-        self._update_movement(snapshot.audio, now)
+        self._update_movement(snapshot.audio, now, transitions)
         self._update_wave(snapshot.visual, now, transitions)
 
         if self.social_response != "idle" and now >= self._social_until:
@@ -71,7 +75,7 @@ class BehaviourEngine:
             "overall_behaviour": self.overall_behaviour,
         }
 
-    def _update_movement(self, audio, now):
+    def _update_movement(self, audio, now, transitions):
         if audio.active is True:
             self._audio_was_active = True
             self._quiet_since = None
@@ -105,6 +109,19 @@ class BehaviourEngine:
             self._end_of_song_triggered = True
             self._dance_until = now + DANCE_DURATION_SECONDS
             self.movement_response = "dancing"
+            self.musical_response = "listening"
+            self._candidate_response = None
+            self._candidate_count = 0
+            _LOGGER.info(
+                "End of song detected after %.1f seconds of quiet",
+                quiet_duration,
+            )
+            self._record_transition(
+                f"song ended after {quiet_duration:.1f} seconds of quiet",
+                "end_of_song",
+                now,
+                transitions,
+            )
         else:
             self.movement_response = "idle"
 

@@ -24,7 +24,7 @@ class ESP32Stream:
     """Reads MJPEG frames from the ESP32 /stream endpoint on a background
     thread, always keeping only the newest frame available via read()."""
 
-    def __init__(self, url="http://192.168.0.62/stream"):
+    def __init__(self, url="http://192.168.1.62/stream"):
         self.url = url
 
         self.frame = None
@@ -233,7 +233,7 @@ class ESP32Stream:
             )
 
 
-def main(sensor_manager=None, stop_event=None):
+def main(sensor_manager=None, stop_event=None, event_pump=None):
     """Run visual sensing and publish measurements to shared sensor state."""
 
     # Create these only when running this module independently.
@@ -243,12 +243,20 @@ def main(sensor_manager=None, stop_event=None):
         stop_event = threading.Event()
 
     # ESP32 camera
-    camera = ESP32Stream("http://192.168.0.62/stream")
+    camera = ESP32Stream("http://192.168.1.62/stream")
     print("Waiting for stream to connect...")
     for _ in range(30):
+        if event_pump is not None:
+            event_pump()
+        if stop_event.is_set():
+            break
         if camera.frame_id > 0:
             break
         time.sleep(0.5)
+
+    if stop_event.is_set():
+        camera.release()
+        return
 
     # MacBook built-in camera
     # camera = cv2.VideoCapture(0)
@@ -281,6 +289,11 @@ def main(sensor_manager=None, stop_event=None):
         print("Larobot hand tracking started! Press Q to quit.")
 
         while not stop_event.is_set():
+            if event_pump is not None:
+                event_pump()
+            if stop_event.is_set():
+                break
+
             success, frame, _ = camera.read()
 
             if not success:

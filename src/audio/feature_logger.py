@@ -16,7 +16,7 @@ import queue
 
 from faster_whisper import WhisperModel
 
-from .key_config import SAMPLE_RATE, UDP_PORT
+from .key_config import MIN_RMS, SAMPLE_RATE, UDP_PORT
 from .udp_audio import AudioRingBuffer, UDPAudioReceiver
 
 from .emotion_decider import (
@@ -37,7 +37,6 @@ TRANSCRIPTION_INTERVAL_SECONDS = 15
 FEATURE_WINDOW_SECONDS = 1
 FEATURE_UPDATE_INTERVAL = 0.25
 TEMPO_UPDATE_INTERVAL = 2
-MIN_RMS = 0.0015
 BPM_INACTIVITY_DELAY_SECONDS = 1.5
 KNOWN_HALLUCINATIONS = {"thank you for watching", "see you in the next video", "thank you very much for your time, and i'll see you in the next video"}
 

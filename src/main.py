@@ -18,7 +18,7 @@ from src.camera.camera import main as run_camera
 _LOGGER = logging.getLogger(__name__)
 
 
-def main():
+def main(dashboard=False):
     """Run audio and visual sensing with shared sensor state."""
 
     logging.basicConfig(
@@ -30,7 +30,7 @@ def main():
     sensor_manager = SensorManager()
 
     oled_client = None
-    oled_host = os.environ.get("LAROBOT_OLED_HOST", "192.168.0.20")
+    oled_host = os.environ.get("LAROBOT_OLED_HOST", "192.168.1.213")
     if oled_host:
         try:
             oled_client = OLEDClient(oled_host)
@@ -43,6 +43,16 @@ def main():
 
     # Shared shutdown signal.
     stop_event = threading.Event()
+
+    dashboard_app = None
+    dashboard_window = None
+    if dashboard:
+        from src.dashboard.window import create_dashboard
+
+        dashboard_app, dashboard_window = create_dashboard(
+            sensor_manager,
+            stop_event,
+        )
 
     sensor_logger_kwargs = {}
     if oled_client is not None:
@@ -83,7 +93,15 @@ def main():
         print("Starting visual pipeline...")
 
         # Run camera on the main thread for OpenCV display.
-        run_camera(sensor_manager, stop_event)
+        if dashboard_app is None:
+            run_camera(sensor_manager, stop_event)
+        else:
+            dashboard_window.show()
+            run_camera(
+                sensor_manager,
+                stop_event,
+                event_pump=dashboard_app.processEvents,
+            )
 
     except KeyboardInterrupt:
         print("\nStopping Larobot sensing system...")
@@ -101,8 +119,19 @@ def main():
         if oled_client is not None:
             oled_client.close()
 
+        if dashboard_window is not None:
+            dashboard_window.close()
+
         print("Larobot sensing system stopped.")
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Run Larobot sensing.")
+    parser.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="show the optional Larobot Live Monitor",
+    )
+    main(dashboard=parser.parse_args().dashboard)
