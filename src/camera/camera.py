@@ -360,11 +360,20 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                     and last_face_data.get("person_present", False)
                 )
 
-                gaze_state = None
+                gaze_state = "unknown"
+                head_orientation = "unknown"
                 head_yaw = None
 
+                if last_gaze_data:
+                    gaze_state = last_gaze_data.get(
+                        "gaze_state",
+                        "unknown",
+                    )
+                    head_orientation = last_gaze_data.get(
+                        "head_orientation",
+                        "unknown",
+                    )
                 if last_gaze_data and last_gaze_data.get("face_detected"):
-                    gaze_state = last_gaze_data.get("gaze_state")
                     head_yaw = last_gaze_data.get("head_yaw")
 
                 hand_x = (
@@ -383,6 +392,7 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                 sensor_manager.update_visual(
                     person_present=person_present,
                     gaze_state=gaze_state,
+                    head_orientation=head_orientation,
                     head_yaw=head_yaw,
                     hand_detected=hand_detected,
                     hand_x=hand_x,

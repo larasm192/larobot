@@ -25,6 +25,21 @@ def main():
             frame = cv2.flip(frame, 1)
             result = tracker.detect(frame)
 
+            gaze_state = result.get("gaze_state", "unknown")
+            gaze_color = {
+                "looking_at_robot": (0, 255, 0),
+                "looking_away": (0, 165, 255),
+            }.get(gaze_state, (0, 255, 255))
+            cv2.putText(
+                frame,
+                f"Gaze: {gaze_state}",
+                (max(10, frame.shape[1] - 300), 35),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                gaze_color,
+                2,
+            )
+
             if result["face_detected"]:
                 landmarks = result["landmarks"]
                 height, width, _ = frame.shape
@@ -90,6 +105,16 @@ def main():
                         (0, 255, 0),
                         2,
                     )
+
+                cv2.putText(
+                    frame,
+                    f"Head: {result['head_orientation']}",
+                    (30, 155),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (255, 255, 0),
+                    2,
+                )
 
                 # Display eye-gaze blendshape scores
                 scores = result["blendshape_scores"]

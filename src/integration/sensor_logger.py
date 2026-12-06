@@ -26,6 +26,7 @@ _AUDIO_VALUE_FIELDS = (
 _VISUAL_VALUE_FIELDS = (
     "person_present",
     "gaze_state",
+    "head_orientation",
     "head_yaw",
     "hand_detected",
     "hand_x",

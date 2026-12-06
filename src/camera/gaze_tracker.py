@@ -1,9 +1,10 @@
 
 """Estimate gaze direction using MediaPipe Face Landmarker."""
 
-from pathlib import Path
+import math
 from collections import deque
 import time
+from pathlib import Path
 
 import cv2
 import mediapipe as mp
@@ -39,11 +40,14 @@ class GazeTracker:
 
     # Gaze classification thresholds
     MAX_HEAD_YAW = 15.0
+    HEAD_YAW_RETURN_THRESHOLD = 12.0
     MAX_EYE_DEVIATION = 0.20
+    EYE_DEVIATION_EXIT_THRESHOLD = 0.25
 
-    # Temporal smoothing
+    # Temporal filtering
     GAZE_WINDOW_SECONDS = 0.5
-    GAZE_CONFIDENCE_THRESHOLD = 0.6
+    GAZE_DWELL_SECONDS = 0.15
+    GAZE_MAX_SAMPLE_GAP_SECONDS = 0.25
 
     def __init__(self):
         model_path = (
@@ -79,6 +83,16 @@ class GazeTracker:
 
         # Gaze classification history
         self.gaze_history = deque()
+        self._stable_gaze_state = "unknown"
+        self._head_orientation = "unknown"
+
+    @staticmethod
+    def _is_finite_number(value):
+        return (
+            not isinstance(value, (bool, np.bool_))
+            and isinstance(value, (int, float, np.integer, np.floating))
+            and math.isfinite(value)
+        )
 
     @staticmethod
     def _normalise_iris_position(
@@ -86,27 +100,57 @@ class GazeTracker:
     ):
         """Calculate iris position relative to eye boundaries."""
 
-        iris = landmarks[iris_index]
-        corner_a = landmarks[eye_corners[0]]
-        corner_b = landmarks[eye_corners[1]]
+        indices = (
+            iris_index,
+            *eye_corners,
+            *eye_lids,
+        )
+        if len(landmarks) <= max(indices):
+            return None
 
-        upper_lid = landmarks[eye_lids[0]]
-        lower_lid = landmarks[eye_lids[1]]
+        points = [landmarks[index] for index in indices]
+        coordinates = [
+            (getattr(point, "x", None), getattr(point, "y", None))
+            for point in points
+        ]
+        if any(
+            not GazeTracker._is_finite_number(value)
+            for coordinate in coordinates
+            for value in coordinate
+        ):
+            return None
 
-        eye_left = min(corner_a.x, corner_b.x)
-        eye_right = max(corner_a.x, corner_b.x)
+        if any(
+            not 0.0 <= x <= 1.0 or not 0.0 <= y <= 1.0
+            for x, y in coordinates
+        ):
+            return None
 
-        eye_top = min(upper_lid.y, lower_lid.y)
-        eye_bottom = max(upper_lid.y, lower_lid.y)
+        (iris_x, iris_y), (corner_a_x, _), (corner_b_x, _), (
+            _,
+            upper_lid_y,
+        ), (_, lower_lid_y) = coordinates
+
+        eye_left = min(corner_a_x, corner_b_x)
+        eye_right = max(corner_a_x, corner_b_x)
+
+        eye_top = min(upper_lid_y, lower_lid_y)
+        eye_bottom = max(upper_lid_y, lower_lid_y)
 
         eye_width = eye_right - eye_left
         eye_height = eye_bottom - eye_top
 
-        if eye_width <= 0 or eye_height <= 0:
+        if eye_width < 1e-4 or eye_height < 1e-4:
             return None
 
-        iris_x = (iris.x - eye_left) / eye_width
-        iris_y = (iris.y - eye_top) / eye_height
+        iris_x = (iris_x - eye_left) / eye_width
+        iris_y = (iris_y - eye_top) / eye_height
+
+        if not (
+            -0.25 <= iris_x <= 1.25
+            and -0.25 <= iris_y <= 1.25
+        ):
+            return None
 
         return iris_x, iris_y
 
@@ -125,13 +169,27 @@ class GazeTracker:
 
         # Corresponding MediaPipe facial landmarks
         landmark_indices = [1, 152, 33, 263, 61, 291]
+        if len(landmarks) <= max(landmark_indices):
+            return None
+
+        pose_landmarks = [landmarks[index] for index in landmark_indices]
+        pose_coordinates = [
+            (getattr(point, "x", None), getattr(point, "y", None))
+            for point in pose_landmarks
+        ]
+        if any(
+            not self._is_finite_number(value)
+            for coordinate in pose_coordinates
+            for value in coordinate
+        ):
+            return None
 
         image_points = np.array([
             (
-                landmarks[index].x * width,
-                landmarks[index].y * height
+                x * width,
+                y * height,
             )
-            for index in landmark_indices
+            for x, y in pose_coordinates
         ], dtype=np.float64)
 
         # Approximate camera intrinsic parameters
@@ -157,6 +215,8 @@ class GazeTracker:
             return None
 
         rotation_matrix, _ = cv2.Rodrigues(rotation_vector)
+        if not np.isfinite(rotation_matrix).all():
+            return None
 
         # Correct the 180-degree X-axis coordinate offset
         coordinate_correction = np.array([
@@ -178,6 +238,9 @@ class GazeTracker:
             )
         )
 
+        if not math.isfinite(head_yaw):
+            return None
+
         return float(head_yaw)
 
     def _smooth_yaw(self, yaw, timestamp):
@@ -197,46 +260,119 @@ class GazeTracker:
 
         return float(np.median(values))
 
+    def _classify_head_orientation(self, yaw):
+        """Classify head orientation with a small return hysteresis."""
+
+        if yaw is None or not math.isfinite(yaw):
+            self._head_orientation = "unknown"
+        elif self._head_orientation == "left":
+            if yaw >= self.MAX_HEAD_YAW:
+                self._head_orientation = "right"
+            elif yaw > -self.HEAD_YAW_RETURN_THRESHOLD:
+                self._head_orientation = "center"
+        elif self._head_orientation == "right":
+            if yaw <= -self.MAX_HEAD_YAW:
+                self._head_orientation = "left"
+            elif yaw < self.HEAD_YAW_RETURN_THRESHOLD:
+                self._head_orientation = "center"
+        elif yaw < -self.MAX_HEAD_YAW:
+            self._head_orientation = "left"
+        elif yaw > self.MAX_HEAD_YAW:
+            self._head_orientation = "right"
+        else:
+            self._head_orientation = "center"
+
+        return self._head_orientation
+
+    def _reset_gaze_classification(self):
+        self.gaze_history.clear()
+        self._stable_gaze_state = "unknown"
+
+    @staticmethod
+    def _valid_blendshape_scores(blendshape_scores):
+        """Require finite, normalized scores for every eye-gaze channel."""
+
+        for channel in GazeTracker.EYE_CHANNELS:
+            score = blendshape_scores.get(channel)
+            if (
+                not GazeTracker._is_finite_number(score)
+                or not 0.0 <= score <= 1.0
+            ):
+                return False
+
+        return True
+
     def _classify_gaze(
-    self, blendshape_scores, smoothed_yaw, timestamp
+        self, blendshape_scores, smoothed_yaw, timestamp, eyes_valid
     ):
-        """Classify whether the performer is looking towards the robot."""
+        """Classify eye gaze only when face and head measurements are usable."""
 
-        if smoothed_yaw is None:
-            self.gaze_history.clear()
-            return "uncertain"
+        head_orientation = self._classify_head_orientation(smoothed_yaw)
+        if (
+            not eyes_valid
+            or not self._valid_blendshape_scores(blendshape_scores)
+            or head_orientation != "center"
+        ):
+            self._reset_gaze_classification()
+            return "unknown"
 
-        # Horizontal eye-gaze channels
-        left_in = blendshape_scores.get("eyeLookInLeft", 0.0)
-        left_out = blendshape_scores.get("eyeLookOutLeft", 0.0)
+        left_in = blendshape_scores["eyeLookInLeft"]
+        left_out = blendshape_scores["eyeLookOutLeft"]
+        right_in = blendshape_scores["eyeLookInRight"]
+        right_out = blendshape_scores["eyeLookOutRight"]
+        left_up = blendshape_scores["eyeLookUpLeft"]
+        left_down = blendshape_scores["eyeLookDownLeft"]
+        right_up = blendshape_scores["eyeLookUpRight"]
+        right_down = blendshape_scores["eyeLookDownRight"]
 
-        right_in = blendshape_scores.get("eyeLookInRight", 0.0)
-        right_out = blendshape_scores.get("eyeLookOutRight", 0.0)
-
-        # Vertical eye-gaze channels
-        left_up = blendshape_scores.get("eyeLookUpLeft", 0.0)
-        left_down = blendshape_scores.get("eyeLookDownLeft", 0.0)
-
-        right_up = blendshape_scores.get("eyeLookUpRight", 0.0)
-        right_down = blendshape_scores.get("eyeLookDownRight", 0.0)
-
-        # Calculate horizontal and vertical deviation
         horizontal_deviation = (
             abs(left_in - left_out)
             + abs(right_in - right_out)
         ) / 2
-
         vertical_deviation = (
             abs(left_up - left_down)
             + abs(right_up - right_down)
         ) / 2
+        deviation = max(horizontal_deviation, vertical_deviation)
 
-        looking_at_robot = (
-            horizontal_deviation < self.MAX_EYE_DEVIATION
-            and vertical_deviation < self.MAX_EYE_DEVIATION
-        )
+        if self._stable_gaze_state == "looking_at_robot":
+            candidate = (
+                "looking_at_robot"
+                if deviation <= self.EYE_DEVIATION_EXIT_THRESHOLD
+                else "looking_away"
+            )
+        elif self._stable_gaze_state == "looking_away":
+            candidate = (
+                "looking_at_robot"
+                if deviation < self.MAX_EYE_DEVIATION
+                else "looking_away"
+            )
+        elif deviation < self.MAX_EYE_DEVIATION:
+            candidate = "looking_at_robot"
+        elif deviation > self.EYE_DEVIATION_EXIT_THRESHOLD:
+            candidate = "looking_away"
+        else:
+            candidate = None
 
-        self.gaze_history.append((timestamp, looking_at_robot))
+        if candidate is None:
+            self.gaze_history.clear()
+            return self._stable_gaze_state
+
+        if candidate == self._stable_gaze_state:
+            self.gaze_history.clear()
+            return self._stable_gaze_state
+
+        if (
+            self.gaze_history
+            and self.gaze_history[-1][1] != candidate
+        ):
+            self.gaze_history.clear()
+        if (
+            self.gaze_history
+            and timestamp - self.gaze_history[-1][0]
+            > self.GAZE_MAX_SAMPLE_GAP_SECONDS
+        ):
+            self.gaze_history.clear()
 
         while (
             self.gaze_history
@@ -245,17 +381,15 @@ class GazeTracker:
         ):
             self.gaze_history.popleft()
 
-        if not self.gaze_history:
-            return "uncertain"
+        self.gaze_history.append((timestamp, candidate))
+        if (
+            timestamp - self.gaze_history[0][0] + 1e-9
+            >= self.GAZE_DWELL_SECONDS
+        ):
+            self._stable_gaze_state = candidate
+            self.gaze_history.clear()
 
-        confidence = sum(
-            value for _, value in self.gaze_history
-        ) / len(self.gaze_history)
-
-        if confidence >= self.GAZE_CONFIDENCE_THRESHOLD:
-            return "looking_at_robot"
-
-        return "looking_away"
+        return self._stable_gaze_state
 
     def detect(self, frame):
         """Detect facial landmarks and estimate gaze and head orientation."""
@@ -288,7 +422,8 @@ class GazeTracker:
         # No face detected
         if not result.face_landmarks:
             self.yaw_history.clear()
-            self.gaze_history.clear()
+            self._head_orientation = "unknown"
+            self._reset_gaze_classification()
 
             return {
                 "face_detected": False,
@@ -296,7 +431,8 @@ class GazeTracker:
                 "gaze_y": None,
                 "head_yaw": None,
                 "smoothed_yaw": None,
-                "gaze_state": "uncertain",
+                "gaze_state": "unknown",
+                "head_orientation": "unknown",
                 "blendshape_scores": blendshape_scores,
                 "face_transform": face_transform,
                 "landmarks": None,
@@ -333,16 +469,19 @@ class GazeTracker:
                 head_yaw,
                 timestamp
             )
+        else:
+            self.yaw_history.clear()
 
-        # Classify gaze direction
+        eyes_valid = left_eye is not None and right_eye is not None
         gaze_state = self._classify_gaze(
             blendshape_scores,
             smoothed_yaw,
             timestamp,
+            eyes_valid,
         )
+        head_orientation = self._head_orientation
 
-        # Invalid eye geometry
-        if left_eye is None or right_eye is None:
+        if not eyes_valid:
             return {
                 "face_detected": True,
                 "gaze_x": None,
@@ -350,6 +489,7 @@ class GazeTracker:
                 "head_yaw": head_yaw,
                 "smoothed_yaw": smoothed_yaw,
                 "gaze_state": gaze_state,
+                "head_orientation": head_orientation,
                 "blendshape_scores": blendshape_scores,
                 "face_transform": face_transform,
                 "landmarks": landmarks,
@@ -365,6 +505,7 @@ class GazeTracker:
             "head_yaw": head_yaw,
             "smoothed_yaw": smoothed_yaw,
             "gaze_state": gaze_state,
+            "head_orientation": head_orientation,
             "blendshape_scores": blendshape_scores,
             "face_transform": face_transform,
             "landmarks": landmarks,

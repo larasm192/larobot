@@ -158,6 +158,24 @@ class SensorLoggingTests(unittest.TestCase):
         self.assertEqual(rows[-1]["hand_x"], "")
         datetime.datetime.fromisoformat(rows[-1]["timestamp_utc"])
 
+    def test_gaze_and_head_orientation_are_shared_and_logged(self):
+        manager = SensorManager()
+        manager.update_visual(
+            gaze_state="unknown",
+            head_orientation="right",
+            head_yaw=18.0,
+        )
+        snapshot = manager.get_snapshot()
+        row = _build_row(snapshot, {})
+
+        self.assertEqual(snapshot.visual.gaze_state, "unknown")
+        self.assertEqual(snapshot.visual.head_orientation, "right")
+        self.assertEqual(snapshot.visual.head_yaw, 18.0)
+        self.assertIn("head_orientation", FIELDNAMES)
+        self.assertEqual(row["gaze_state"], "unknown")
+        self.assertEqual(row["head_orientation"], "right")
+        self.assertEqual(row["head_yaw"], 18.0)
+
 
 if __name__ == "__main__":
     unittest.main()

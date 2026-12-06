@@ -52,6 +52,7 @@ class VisualSensorData:
 
     # Gaze and head orientation
     gaze_state: Optional[str] = None
+    head_orientation: Optional[str] = None
     head_yaw: Optional[float] = None
 
     # Hand movement
