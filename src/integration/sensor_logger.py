@@ -17,6 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 _AUDIO_VALUE_FIELDS = (
     "rms",
     "bpm",
+    "raw_bpm",
     "bpm_confidence",
     "active",
     "lyrics",

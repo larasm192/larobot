@@ -22,6 +22,7 @@ class AudioSensorData:
 
     # Musical features
     bpm: Optional[float] = None
+    raw_bpm: Optional[float] = None
     bpm_confidence: Optional[float] = None
     active: Optional[bool] = None
 

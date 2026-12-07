@@ -16,7 +16,18 @@ import queue
 
 from faster_whisper import WhisperModel
 
-from .key_config import MIN_RMS, SAMPLE_RATE, UDP_PORT
+from .key_config import (
+    BPM_HISTORY_SIZE,
+    BPM_INACTIVITY_DELAY_SECONDS,
+    MIN_RMS,
+    SAMPLE_RATE,
+    TEMPO_CHANGE_CONFIRMATION_COUNT,
+    TEMPO_CHANGE_CANDIDATE_TOLERANCE,
+    TEMPO_CHANGE_THRESHOLD,
+    TEMPO_UPDATE_INTERVAL,
+    TEMPO_WINDOW_SECONDS,
+    UDP_PORT,
+)
 from .udp_audio import AudioRingBuffer, UDPAudioReceiver
 
 from .emotion_decider import (
@@ -30,14 +41,12 @@ from ..integration.sensor_manager import SensorManager
 _LOGGER = logging.getLogger(__name__)
 
 # Configuration
-BUFFER_SECONDS = 12
+BUFFER_SECONDS = TEMPO_WINDOW_SECONDS
 AUDIO_BUFFER_SECONDS = 30
 TRANSCRIPTION_WINDOW_SECONDS = 20
 TRANSCRIPTION_INTERVAL_SECONDS = 15
 FEATURE_WINDOW_SECONDS = 1
 FEATURE_UPDATE_INTERVAL = 0.25
-TEMPO_UPDATE_INTERVAL = 2
-BPM_INACTIVITY_DELAY_SECONDS = 1.5
 KNOWN_HALLUCINATIONS = {"thank you for watching", "see you in the next video", "thank you very much for your time, and i'll see you in the next video"}
 
 audio_buffer = AudioRingBuffer(
@@ -67,22 +76,153 @@ def calculate_features(samples):
 def estimate_tempo(samples, tempo_cnn):
     """Estimate tempo using Essentia TempoCNN."""
 
+    if samples is None:
+        return None, None
+
+    samples = np.asarray(samples, dtype=np.float32)
+    if samples.size == 0 or not np.isfinite(samples).all():
+        return None, None
+
     # Essentia TempoCNN expects 11025 Hz audio.
     audio_11025 = librosa.resample(
-        samples.astype(np.float32),
+        samples,
         orig_sr=SAMPLE_RATE,
         target_sr=11025,
     )
 
     global_bpm, local_bpm, local_probs = tempo_cnn(audio_11025)
 
+    global_bpm = float(global_bpm)
+    if not np.isfinite(global_bpm) or global_bpm <= 0:
+        return None, None
+
+    local_probs = np.asarray(local_probs).reshape(-1)
+    finite_probs = local_probs[np.isfinite(local_probs)]
     confidence = (
-        float(np.mean(local_probs))
-        if len(local_probs) > 0
+        float(np.mean(finite_probs))
+        if finite_probs.size > 0
         else 0.0
     )
 
-    return float(global_bpm), confidence
+    return global_bpm, confidence
+
+
+class BpmTracker:
+    """Rolling median with conservative confirmation of tempo changes.
+
+    The median stabilizes small fluctuations. A change is provisional until
+    three estimates differ from the accepted tempo and remain within the
+    configurable candidate tolerance. This delays a genuine change briefly,
+    but avoids promoting isolated outliers. A downshift or ramp is handled
+    identically to an upshift.
+    """
+
+    def __init__(
+        self,
+        history_size=BPM_HISTORY_SIZE,
+        change_threshold=TEMPO_CHANGE_THRESHOLD,
+        confirmation_count=TEMPO_CHANGE_CONFIRMATION_COUNT,
+        candidate_tolerance=TEMPO_CHANGE_CANDIDATE_TOLERANCE,
+    ):
+        self.history_size = max(1, int(history_size))
+        self.change_threshold = float(change_threshold)
+        self.confirmation_count = max(1, int(confirmation_count))
+        self.candidate_tolerance = float(candidate_tolerance)
+        self.history = deque(maxlen=self.history_size)
+        self.accepted_bpm = None
+        self.raw_bpm = None
+        self.confidence = None
+        self.candidate_bpm = None
+        self.candidate_count = 0
+
+    @staticmethod
+    def _valid_bpm(value):
+        return (
+            isinstance(value, (int, float, np.integer, np.floating))
+            and np.isfinite(value)
+            and float(value) > 0
+        )
+
+    @staticmethod
+    def _valid_confidence(value):
+        return (
+            isinstance(value, (int, float, np.integer, np.floating))
+            and np.isfinite(value)
+        )
+
+    def update(self, raw_bpm, confidence=None):
+        """Return (raw BPM, accepted BPM, model confidence) for one estimate."""
+
+        if not self._valid_bpm(raw_bpm):
+            self.raw_bpm = None
+            self.confidence = None
+            return self.raw_bpm, self.accepted_bpm, self.confidence
+
+        raw_bpm = float(raw_bpm)
+        if self._valid_confidence(confidence):
+            confidence = float(confidence)
+        else:
+            confidence = None
+
+        self.raw_bpm = raw_bpm
+        self.confidence = confidence
+        self.history.append(raw_bpm)
+
+        if self.accepted_bpm is None:
+            self.accepted_bpm = float(np.median(np.asarray(self.history)))
+            return self.raw_bpm, self.accepted_bpm, self.confidence
+
+        median_bpm = float(np.median(np.asarray(self.history)))
+        if abs(raw_bpm - self.accepted_bpm) < self.change_threshold:
+            self.candidate_bpm = None
+            self.candidate_count = 0
+            self.accepted_bpm = median_bpm
+            return self.raw_bpm, self.accepted_bpm, self.confidence
+
+        if (
+            self.candidate_bpm is not None
+            and abs(raw_bpm - self.candidate_bpm)
+            <= self.candidate_tolerance
+        ):
+            self.candidate_count += 1
+            self.candidate_bpm = (
+                self.candidate_bpm + raw_bpm
+            ) / 2.0
+        else:
+            self.candidate_bpm = raw_bpm
+            self.candidate_count = 1
+
+        if self.candidate_count >= self.confirmation_count:
+            self.accepted_bpm = float(self.candidate_bpm)
+            self.candidate_bpm = None
+            self.candidate_count = 0
+
+        return self.raw_bpm, self.accepted_bpm, self.confidence
+
+    def reset(self):
+        self.history.clear()
+        self.accepted_bpm = None
+        self.raw_bpm = None
+        self.confidence = None
+        self.candidate_bpm = None
+        self.candidate_count = 0
+
+
+def should_estimate_tempo(
+    now,
+    last_tempo_update,
+    update_interval,
+    available_seconds,
+    window_seconds,
+    active,
+):
+    """Return whether a complete, active window is ready for inference."""
+
+    return (
+        active is True
+        and available_seconds >= window_seconds
+        and now - last_tempo_update >= update_interval
+    )
 
 
 def normalise_text(text):
@@ -316,7 +456,14 @@ def emotion_worker(
     _LOGGER.info("Emotion worker stopped")
 
 
-def main(sensor_manager=None, stop_event=None):
+def main(
+    sensor_manager=None,
+    stop_event=None,
+    tempo_window_seconds=TEMPO_WINDOW_SECONDS,
+    tempo_update_interval=TEMPO_UPDATE_INTERVAL,
+    inactivity_delay_seconds=BPM_INACTIVITY_DELAY_SECONDS,
+    bpm_tracker=None,
+):
     """Run audio sensing, optionally using shared sensor state and shutdown."""
 
     # Create these only when running this module independently.
@@ -331,12 +478,15 @@ def main(sensor_manager=None, stop_event=None):
     )
 
     last_feature_update = 0.0
-    last_tempo_update = 0.0
+    last_tempo_update = -tempo_update_interval
     latest_bpm = None
+    raw_bpm = None
     confidence = None
     inactive_since = None
     bpm_inactive = False
     rms_was_zero = False
+    if bpm_tracker is None:
+        bpm_tracker = BpmTracker()
 
     model_path = Path(__file__).resolve().parent / "deeptemp-k16-3.pb"
 
@@ -417,23 +567,35 @@ def main(sensor_manager=None, stop_event=None):
                 if inactive_since is None:
                     inactive_since = now
 
-                if now - inactive_since >= BPM_INACTIVITY_DELAY_SECONDS:
+                if now - inactive_since >= inactivity_delay_seconds:
                     if not bpm_inactive:
                         latest_bpm = None
+                        raw_bpm = None
                         confidence = None
+                        bpm_tracker.reset()
                         tempo_measurements_changed = True
                     bpm_inactive = True
 
-            if now - last_tempo_update >= TEMPO_UPDATE_INTERVAL:
-                available, long_audio = audio_buffer.snapshot(
-                    BUFFER_SECONDS
+            available, long_audio = audio_buffer.snapshot(
+                tempo_window_seconds
+            )
+            if should_estimate_tempo(
+                now,
+                last_tempo_update,
+                tempo_update_interval,
+                available,
+                tempo_window_seconds,
+                features["active"],
+            ):
+                raw_prediction, model_confidence = estimate_tempo(
+                    long_audio,
+                    tempo_cnn,
                 )
-
-                if available >= BUFFER_SECONDS and features["active"]:
-                    latest_bpm, confidence = estimate_tempo(
-                        long_audio,
-                        tempo_cnn,
-                    )
+                raw_bpm, latest_bpm, confidence = bpm_tracker.update(
+                    raw_prediction,
+                    model_confidence,
+                )
+                if raw_prediction is not None:
                     tempo_measurements_changed = True
 
                 last_tempo_update = now
@@ -445,6 +607,7 @@ def main(sensor_manager=None, stop_event=None):
             if tempo_measurements_changed:
                 audio_measurements.update(
                     bpm=latest_bpm,
+                    raw_bpm=raw_bpm,
                     bpm_confidence=confidence,
                 )
 

@@ -140,7 +140,13 @@ class SensorLoggingTests(unittest.TestCase):
             )
             logger_thread.start()
             time.sleep(0.03)
-            manager.update_audio(rms=0.25, active=True)
+            manager.update_audio(
+                rms=0.25,
+                active=True,
+                bpm=120.0,
+                raw_bpm=124.0,
+                bpm_confidence=0.73,
+            )
             time.sleep(0.03)
             stop_event.set()
             logger_thread.join(timeout=2)
@@ -154,7 +160,9 @@ class SensorLoggingTests(unittest.TestCase):
         self.assertEqual(rows[0]["visual_monotonic_time"], "")
         self.assertEqual(rows[-1]["rms"], "0.25")
         self.assertEqual(rows[-1]["active"], "True")
-        self.assertEqual(rows[-1]["bpm"], "")
+        self.assertEqual(rows[-1]["bpm"], "120.0")
+        self.assertEqual(rows[-1]["raw_bpm"], "124.0")
+        self.assertEqual(rows[-1]["bpm_confidence"], "0.73")
         self.assertEqual(rows[-1]["hand_x"], "")
         datetime.datetime.fromisoformat(rows[-1]["timestamp_utc"])
 

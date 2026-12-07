@@ -18,7 +18,7 @@ _AUDIO_TIMESTAMP_GROUPS = {
         "rms",
         "active",
     },
-    "tempo": {"bpm", "bpm_confidence"},
+    "tempo": {"bpm", "raw_bpm", "bpm_confidence"},
     "lyrics": {"lyrics"},
     "emotion": {"lyric_emotion", "lyric_emotion_confidence"},
 }
