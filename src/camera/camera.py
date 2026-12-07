@@ -14,7 +14,6 @@ from .gestures import is_palm_open
 from .detection import HandDetector
 from .movement_tracker import MovementTracker
 from .face_detection import FaceDetector
-from .gaze_tracker import GazeTracker
 
 from ..integration.sensor_manager import SensorManager
 
@@ -265,7 +264,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
     face_detector = FaceDetector()
     wave_detector = WaveDetector()
     movement_tracker = MovementTracker()
-    gaze_tracker = GazeTracker()
     start_time = time.monotonic()
     new_frame_counter = 0
 
@@ -276,7 +274,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
     wave_was_active = False
     last_movement_data = None
     last_face_data = None
-    last_gaze_data = None
 
     fps_counter = 0
     fps_timer = time.monotonic()
@@ -310,7 +307,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                 last_hand_landmarks_list = results.hand_landmarks
                 last_face_data = face_detector.detect(frame)
                 last_wave_text = False
-                last_gaze_data = gaze_tracker.detect(frame)
 
                 # Update movement tracker
                 if last_hand_landmarks_list:
@@ -360,22 +356,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                     and last_face_data.get("person_present", False)
                 )
 
-                gaze_state = "unknown"
-                head_orientation = "unknown"
-                head_yaw = None
-
-                if last_gaze_data:
-                    gaze_state = last_gaze_data.get(
-                        "gaze_state",
-                        "unknown",
-                    )
-                    head_orientation = last_gaze_data.get(
-                        "head_orientation",
-                        "unknown",
-                    )
-                if last_gaze_data and last_gaze_data.get("face_detected"):
-                    head_yaw = last_gaze_data.get("head_yaw")
-
                 hand_x = (
                     last_movement_data.get("hand_x")
                     if last_movement_data
@@ -391,9 +371,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                 # Publish visual measurements to shared sensor state.
                 sensor_manager.update_visual(
                     person_present=person_present,
-                    gaze_state=gaze_state,
-                    head_orientation=head_orientation,
-                    head_yaw=head_yaw,
                     hand_detected=hand_detected,
                     hand_x=hand_x,
                     hand_y=hand_y,
@@ -486,20 +463,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
             cv2.putText(frame, f"FPS: {fps:.1f}", (width - 150, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
-            # Display gaze state
-            if last_gaze_data and last_gaze_data["face_detected"]:
-                gaze_state = last_gaze_data["gaze_state"]
-
-                cv2.putText(
-                    frame,
-                    f"Gaze: {gaze_state}",
-                    (30, 130),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (0, 255, 255),
-                    2,
-                )
-
             cv2.imshow("Larobot Hand Tracking", frame)
 
             if cv2.waitKey(1) & 0xFF == ord("q"):
@@ -512,7 +475,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
         camera.release()
         detector.close()
         face_detector.close()
-        gaze_tracker.close()
         cv2.destroyAllWindows()
 
 
