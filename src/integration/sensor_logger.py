@@ -27,8 +27,6 @@ _AUDIO_VALUE_FIELDS = (
 _VISUAL_VALUE_FIELDS = (
     "person_present",
     "hand_detected",
-    "hand_x",
-    "hand_y",
     "palm_open",
     "wave_detected",
 )

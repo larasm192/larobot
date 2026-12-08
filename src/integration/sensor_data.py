@@ -53,8 +53,6 @@ class VisualSensorData:
 
     # Hand movement
     hand_detected: Optional[bool] = None
-    hand_x: Optional[float] = None
-    hand_y: Optional[float] = None
 
     # Gesture recognition
     palm_open: Optional[bool] = None

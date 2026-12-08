@@ -12,7 +12,6 @@ import numpy as np
 from .wave_detector import WaveDetector
 from .gestures import is_palm_open
 from .detection import HandDetector
-from .movement_tracker import MovementTracker
 from .face_detection import FaceDetector
 
 from ..integration.sensor_manager import SensorManager
@@ -263,7 +262,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
     detector = HandDetector()
     face_detector = FaceDetector()
     wave_detector = WaveDetector()
-    movement_tracker = MovementTracker()
     start_time = time.monotonic()
     new_frame_counter = 0
 
@@ -272,7 +270,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
     last_hand_landmarks_list = []
     last_wave_text = False
     wave_was_active = False
-    last_movement_data = None
     last_face_data = None
 
     fps_counter = 0
@@ -308,20 +305,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                 last_face_data = face_detector.detect(frame)
                 last_wave_text = False
 
-                # Update movement tracker
-                if last_hand_landmarks_list:
-                    hand_landmarks = last_hand_landmarks_list[0]
-
-                    last_movement_data = movement_tracker.update(
-                        hand_landmarks,
-                        timestamp_ms / 1000.0
-                    )
-                else:
-                    last_movement_data = movement_tracker.update(
-                        None,
-                        timestamp_ms / 1000.0
-                    )
-
                 # Extract latest visual measurements.
                 hand_detected = bool(last_hand_landmarks_list)
 
@@ -356,24 +339,10 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                     and last_face_data.get("person_present", False)
                 )
 
-                hand_x = (
-                    last_movement_data.get("hand_x")
-                    if last_movement_data
-                    else None
-                )
-
-                hand_y = (
-                    last_movement_data.get("hand_y")
-                    if last_movement_data
-                    else None
-                )
-
                 # Publish visual measurements to shared sensor state.
                 sensor_manager.update_visual(
                     person_present=person_present,
                     hand_detected=hand_detected,
-                    hand_x=hand_x,
-                    hand_y=hand_y,
                     palm_open=palm_open,
                     wave_detected=wave_detected,
                 )
@@ -431,34 +400,6 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                 fps = fps_counter / (now - fps_timer)
                 fps_counter = 0
                 fps_timer = now
-
-            if last_movement_data and last_movement_data["hand_detected"]:
-
-                hand_x = last_movement_data["hand_x"]
-                hand_y = last_movement_data["hand_y"]
-                velocity = last_movement_data["velocity"]
-
-                cv2.putText(
-                    frame,
-                    f"Position: ({hand_x:.2f}, {hand_y:.2f})",
-                    (30, 150),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
-                    (255, 255, 0),
-                    2
-                )
-
-                if velocity is not None:
-                    cv2.putText(
-                        frame,
-                        f"Velocity: {velocity:.3f}",
-                        (30, 180),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.6,
-                        (255, 255, 0),
-                        2
-                    )
-
 
             cv2.putText(frame, f"FPS: {fps:.1f}", (width - 150, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
