@@ -3,7 +3,6 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <driver/i2s.h>
-#include <math.h>
 
 #define I2S_SCK   42   
 #define I2S_WS    40   
@@ -32,25 +31,15 @@ static void micTask(void *pvParameters) {
             continue;
         }
 
-        double sum = 0;
         for (int i = 0; i < samples_read; i++) {
             // INMP441 sends 24-bit audio left-aligned in a 32-bit I2S word
             int32_t sample = micBuffer[i] >> 8;
-            sum += (double)sample * sample;
 
             // Downconvert 24-bit sample to 16-bit for a smaller UDP payload
             int32_t clamped = sample >> 8;  // roughly scale 24-bit -> 16-bit range
             if (clamped > 32767) clamped = 32767;
             if (clamped < -32768) clamped = -32768;
             udpBuffer[i] = (int16_t)clamped;
-        }
-
-        double rms = sqrt(sum / samples_read);
-        // Keep a low-rate local print for sanity checking without flooding Serial
-        static uint32_t lastPrint = 0;
-        if (millis() - lastPrint > 500) {
-            Serial.printf("Mic RMS: %.2f\n", rms);
-            lastPrint = millis();
         }
 
         // Fire-and-forget UDP send -- no handshake, no retry. A dropped
