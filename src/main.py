@@ -46,24 +46,40 @@ def main(dashboard=False):
 
     dashboard_app = None
     dashboard_window = None
+    behaviour_relay = None
     if dashboard:
-        from src.dashboard.window import create_dashboard
+        from PySide6.QtCore import Qt
+
+        from src.dashboard.window import (
+            BehaviourUpdateRelay,
+            create_dashboard,
+        )
 
         dashboard_app, dashboard_window = create_dashboard(
             sensor_manager,
             stop_event,
         )
+        behaviour_relay = BehaviourUpdateRelay()
+        behaviour_relay.updated.connect(
+            dashboard_window.set_behaviour_state,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
     sensor_logger_kwargs = {}
-    if oled_client is not None:
-        _LOGGER.info(
-            "OLED output enabled for %s:%d",
-            oled_host,
-            DEFAULT_PORT,
-        )
-        sensor_logger_kwargs["on_behaviour_update"] = (
-            oled_client.send_behaviour
-        )
+    if oled_client is not None or behaviour_relay is not None:
+        def on_behaviour_update(behaviour):
+            if oled_client is not None:
+                oled_client.send_behaviour(behaviour)
+            if behaviour_relay is not None:
+                behaviour_relay.updated.emit(dict(behaviour))
+
+        if oled_client is not None:
+            _LOGGER.info(
+                "OLED output enabled for %s:%d",
+                oled_host,
+                DEFAULT_PORT,
+            )
+        sensor_logger_kwargs["on_behaviour_update"] = on_behaviour_update
 
     sensor_logger_thread = threading.Thread(
         target=run_sensor_logger,
@@ -101,6 +117,7 @@ def main(dashboard=False):
                 sensor_manager,
                 stop_event,
                 event_pump=dashboard_app.processEvents,
+                on_preview_frame=dashboard_window.set_camera_frame,
             )
 
     except KeyboardInterrupt:

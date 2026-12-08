@@ -5,10 +5,10 @@
 #include "esp_wifi.h"
 
 // ---- Static IP configuration ----
-static IPAddress local_IP(192, 168, 0, 62);   // fixed IP for camera
-static IPAddress gateway(192, 168, 0, 1);     // router's IP 
+static IPAddress local_IP(192, 168, 1, 62);   // fixed IP for camera
+static IPAddress gateway(192, 168, 1, 1);     // router's IP 
 static IPAddress subnet(255, 255, 255, 0);
-static IPAddress primaryDNS(192, 168, 0, 1);  
+static IPAddress primaryDNS(192, 168, 1, 1);  
 static IPAddress secondaryDNS(0, 0, 0, 0);
 
 void connectWiFi() {

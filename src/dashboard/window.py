@@ -1,15 +1,18 @@
 """Qt presentation for the read-only Larobot live monitor."""
 
+import logging
 import math
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,11 +20,17 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from ..audio.key_config import MIN_RMS
+from ..camera.fps import RollingFrameRate
+from ..integration.oled_client import (
+    expression_for_behaviour,
+    movement_command_for_behaviour,
+)
 from ..integration.sensor_manager import SensorManager
 from .state import MonitorState
 
@@ -35,6 +44,14 @@ _TEAL = "#63dfc0"
 _BLUE = "#83a9ff"
 _AMBER = "#f3bd68"
 _RED = "#fa7e83"
+_CAMERA_STALE_SECONDS = 2.0
+_LOGGER = logging.getLogger(__name__)
+
+
+class BehaviourUpdateRelay(QObject):
+    """Deliver behaviour updates from the logger thread to the GUI thread."""
+
+    updated = Signal(object)
 
 
 class HistoryChart(QWidget):
@@ -177,9 +194,13 @@ class LiveMonitorWindow(QWidget):
         self.sensor_manager = sensor_manager
         self.stop_event = stop_event
         self.state = MonitorState(confidence_cutoff=confidence_cutoff)
+        self._last_camera_frame_time = None
+        self._last_preview_frame_id = None
+        self._camera_status = None
+        self._preview_frame_rate = RollingFrameRate()
         self.setWindowTitle("Larobot Live Monitor")
-        self.resize(1040, 760)
-        self.setMinimumSize(820, 640)
+        self.resize(1440, 900)
+        self.setMinimumSize(1120, 720)
         self._build_ui()
 
         self.timer = QTimer(self)
@@ -222,6 +243,97 @@ class LiveMonitorWindow(QWidget):
         header.addWidget(self.connection_label)
         root.addLayout(header)
 
+        content = QHBoxLayout()
+        content.setSpacing(18)
+
+        camera_column = QVBoxLayout()
+        camera_heading = QLabel("WHAT I SEE")
+        camera_heading.setStyleSheet(
+            f"color: {_TEAL}; font-size: 13px; font-weight: 700;"
+        )
+        camera_column.addWidget(camera_heading)
+
+        camera_card, camera_layout = self._card()
+        camera_card_header = QHBoxLayout()
+        camera_title = QLabel("LIVE CAMERA")
+        camera_title.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.camera_status_label = QLabel()
+        self._set_camera_status("WAITING")
+        camera_card_header.addWidget(camera_title)
+        camera_card_header.addWidget(self.camera_status_label)
+        camera_card_header.addStretch()
+        self.camera_fps_label = QLabel("CAM  --")
+        self.vision_fps_label = QLabel("VISION  --")
+        self.preview_fps_label = QLabel("PREVIEW  --")
+        for label in (
+            self.camera_fps_label,
+            self.vision_fps_label,
+            self.preview_fps_label,
+        ):
+            label.setObjectName("muted")
+            camera_card_header.addWidget(label)
+        camera_layout.addLayout(camera_card_header)
+
+        self.camera_preview = QLabel("Waiting for camera feed")
+        self.camera_preview.setObjectName("cameraPreview")
+        self.camera_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.camera_preview.setMinimumSize(520, 300)
+        self.camera_preview.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self.camera_preview.setStyleSheet(
+            "background: #090b0e; color: #8993a3; "
+            "border: 1px solid #252c36; border-radius: 10px;"
+        )
+        camera_layout.addWidget(self.camera_preview, 1)
+
+        visual_statuses = QGridLayout()
+        visual_statuses.setSpacing(10)
+        self.presence_label = QLabel()
+        self.wave_label = QLabel()
+        self.palm_label = QLabel()
+        for column, (label, title) in enumerate(
+            (
+                (self.presence_label, "PERFORMER"),
+                (self.wave_label, "WAVE"),
+                (self.palm_label, "PALM"),
+            )
+        ):
+            visual_statuses.addWidget(label, 0, column)
+            self._set_indicator(label, title, None)
+        camera_layout.addLayout(visual_statuses)
+        camera_column.addWidget(camera_card, 1)
+
+        understand_heading = QLabel("WHAT I UNDERSTAND")
+        understand_heading.setStyleSheet(
+            f"color: {_TEAL}; font-size: 13px; font-weight: 700;"
+        )
+        camera_column.addWidget(understand_heading)
+
+        behaviour_card, behaviour_layout = self._card()
+        self.behaviour_label = QLabel("Waiting for behaviour state")
+        self.behaviour_label.setStyleSheet("font-size: 18px; font-weight: 600;")
+        behaviour_layout.addWidget(self.behaviour_label)
+        commands = QHBoxLayout()
+        commands.setSpacing(18)
+        self.expression_label = QLabel("Expression  --")
+        self.movement_label = QLabel("Movement  --")
+        self.expression_label.setObjectName("muted")
+        self.movement_label.setObjectName("muted")
+        commands.addWidget(self.expression_label)
+        commands.addWidget(self.movement_label)
+        behaviour_layout.addLayout(commands)
+        camera_column.addWidget(behaviour_card)
+
+        right_column = QVBoxLayout()
+        right_column.setSpacing(16)
+        hear_heading = QLabel("WHAT I HEAR")
+        hear_heading.setStyleSheet(
+            f"color: {_TEAL}; font-size: 13px; font-weight: 700;"
+        )
+        right_column.addWidget(hear_heading)
+
         metrics = QGridLayout()
         metrics.setSpacing(16)
         bpm_card, bpm_layout = self._card()
@@ -254,7 +366,19 @@ class LiveMonitorWindow(QWidget):
         threshold_label.setStyleSheet(f"color: {_MUTED}; font-size: 12px;")
         rms_layout.addWidget(threshold_label)
         metrics.addWidget(rms_card, 0, 1)
-        root.addLayout(metrics)
+        right_column.addLayout(metrics)
+
+        lyrics_card, lyrics_layout = self._card()
+        lyrics_title = QLabel("LATEST RECOGNISED LYRICS")
+        lyrics_title.setObjectName("muted")
+        lyrics_layout.addWidget(lyrics_title)
+        self.lyrics_label = QLabel("No lyrics recognised yet")
+        self.lyrics_label.setWordWrap(True)
+        lyrics_layout.addWidget(self.lyrics_label)
+        self.emotion_label = QLabel("Lyric emotion unavailable")
+        self.emotion_label.setObjectName("muted")
+        lyrics_layout.addWidget(self.emotion_label)
+        right_column.addWidget(lyrics_card)
 
         self.bpm_chart = HistoryChart("Tempo history", "BPM", _BLUE)
         self.rms_chart = HistoryChart(
@@ -264,9 +388,13 @@ class LiveMonitorWindow(QWidget):
             area=True,
             threshold=MIN_RMS,
         )
-        root.addWidget(self._chart_card(self.bpm_chart))
-        root.addWidget(self._chart_card(self.rms_chart))
-        root.addStretch()
+        right_column.addWidget(self._chart_card(self.bpm_chart), 1)
+        right_column.addWidget(self._chart_card(self.rms_chart), 1)
+        right_column.addStretch()
+
+        content.addLayout(camera_column, 3)
+        content.addLayout(right_column, 2)
+        root.addLayout(content, 1)
 
     @staticmethod
     def _card():
@@ -286,9 +414,163 @@ class LiveMonitorWindow(QWidget):
         layout.addWidget(chart)
         return frame
 
+    def set_camera_frame(
+        self,
+        frame,
+        frame_id,
+        acquisition_fps,
+        processing_fps,
+    ):
+        if frame_id == self._last_preview_frame_id:
+            return
+
+        self._last_preview_frame_id = frame_id
+        self._last_camera_frame_time = time.monotonic()
+        self._set_camera_status("LIVE")
+        image_frame = (
+            frame
+            if frame.flags.c_contiguous
+            else frame.copy(order="C")
+        )
+        height, width = image_frame.shape[:2]
+        image = QImage(
+            image_frame.data,
+            width,
+            height,
+            image_frame.strides[0],
+            QImage.Format.Format_BGR888,
+        ).copy()
+        pixmap = QPixmap.fromImage(image)
+        self.camera_preview.setPixmap(
+            pixmap.scaled(
+                self.camera_preview.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        self._preview_frame_rate.record(frame_id)
+        preview_fps = self._preview_frame_rate.fps()
+        self.camera_fps_label.setText(
+            self._format_fps("CAM", acquisition_fps)
+        )
+        self.vision_fps_label.setText(
+            self._format_fps("VISION", processing_fps)
+        )
+        self.preview_fps_label.setText(
+            self._format_fps("PREVIEW", preview_fps)
+        )
+
+    @staticmethod
+    def _format_fps(label, fps):
+        return f"{label}  --" if fps is None else f"{label}  {fps:.1f}"
+
+    def _set_camera_status(self, status):
+        if status == self._camera_status:
+            return
+
+        colors = {
+            "WAITING": _MUTED,
+            "LIVE": _TEAL,
+            "STALE": _AMBER,
+        }
+        color = colors[status]
+        self.camera_status_label.setText(status)
+        self.camera_status_label.setStyleSheet(
+            f"color: {color}; border: 1px solid {color}; "
+            "border-radius: 9px; padding: 3px 9px; font-weight: 700;"
+        )
+        self._camera_status = status
+
+    @staticmethod
+    def _set_indicator(label, title, value):
+        if value is None:
+            status, color = "UNAVAILABLE", _AMBER
+        elif value:
+            status, color = {
+                "PERFORMER": ("PRESENT", _TEAL),
+                "WAVE": ("DETECTED", _TEAL),
+                "PALM": ("OPEN", _TEAL),
+            }[title]
+        else:
+            status, color = {
+                "PERFORMER": ("NOT DETECTED", _MUTED),
+                "WAVE": ("NOT DETECTED", _MUTED),
+                "PALM": ("CLOSED", _MUTED),
+            }[title]
+        label.setText(f"{title}  ·  {status}")
+        label.setStyleSheet(
+            f"color: {color}; background: #11161c; border-radius: 8px;"
+            "padding: 9px; font-weight: 600;"
+        )
+
+    def set_behaviour_state(self, behaviour):
+        state = dict(behaviour)
+        overall = state.get("overall_behaviour")
+        self.behaviour_label.setText(
+            overall if isinstance(overall, str) else "Behaviour unavailable"
+        )
+        try:
+            expression = expression_for_behaviour(state)
+            movement = movement_command_for_behaviour(state)
+        except ValueError as error:
+            _LOGGER.warning("Unable to display behaviour commands: %s", error)
+            self.expression_label.setText("Expression  unavailable")
+            self.movement_label.setText("Movement  unavailable")
+            return
+        self.expression_label.setText(f"Expression  {expression}")
+        self.movement_label.setText(f"Movement  {movement}")
+
+    def _refresh_perception(self, snapshot, now):
+        visual = snapshot.visual
+        available = (
+            visual.timestamp_utc is not None
+            and self._last_camera_frame_time is not None
+            and now - self._last_camera_frame_time <= _CAMERA_STALE_SECONDS
+        )
+        self._set_indicator(
+            self.presence_label,
+            "PERFORMER",
+            visual.person_present if available else None,
+        )
+        self._set_indicator(
+            self.wave_label,
+            "WAVE",
+            visual.wave_detected if available else None,
+        )
+        self._set_indicator(
+            self.palm_label,
+            "PALM",
+            (
+                visual.palm_open
+                if available and visual.hand_detected
+                else None
+            ),
+        )
+
+        audio = snapshot.audio
+        lyrics = audio.lyrics.strip() if audio.lyrics else ""
+        self.lyrics_label.setText(lyrics or "No lyrics recognised yet")
+
+        emotion = audio.lyric_emotion
+        score = audio.lyric_emotion_confidence
+        if not emotion:
+            self.emotion_label.setText("Lyric emotion unavailable")
+        elif isinstance(score, (int, float)) and math.isfinite(score):
+            self.emotion_label.setText(f"{emotion}  ·  score {score:.2f}")
+        else:
+            self.emotion_label.setText(f"{emotion}  ·  score unavailable")
+
     def refresh(self):
         now = time.monotonic()
-        view = self.state.update(self.sensor_manager.get_snapshot(), now)
+        snapshot = self.sensor_manager.get_snapshot()
+        view = self.state.update(snapshot, now)
+        self._refresh_perception(snapshot, now)
+        if self._last_camera_frame_time is None:
+            self._set_camera_status("WAITING")
+        elif now - self._last_camera_frame_time > _CAMERA_STALE_SECONDS:
+            self._set_camera_status("STALE")
+        else:
+            self._set_camera_status("LIVE")
 
         status_colors = {
             "LIVE": _TEAL,

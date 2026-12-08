@@ -15,8 +15,11 @@ from .hand_detector import HandDetector
 from .face_detector import FaceDetector
 
 from ..integration.sensor_manager import SensorManager
+from .fps import RollingFrameRate
 
 PROCESS_EVERY_N = 2
+PREVIEW_MAX_FPS = 15
+
 
 class ESP32Stream:
     """Reads MJPEG frames from the ESP32 /stream endpoint on a background
@@ -32,6 +35,7 @@ class ESP32Stream:
 
         self.lock = threading.Lock()
         self._conn_lock = threading.Lock()
+        self.acquisition_frame_rate = RollingFrameRate()
 
         self.running = True
         self._stop_event = threading.Event()
@@ -142,6 +146,7 @@ class ESP32Stream:
                     with self.lock:
                         self._jpg = jpg
                         self.frame_id += 1
+                        self.acquisition_frame_rate.record(self.frame_id)
 
             except Exception as e:
                 if self._stop_event.is_set():
@@ -231,7 +236,12 @@ class ESP32Stream:
             )
 
 
-def main(sensor_manager=None, stop_event=None, event_pump=None):
+def main(
+    sensor_manager=None,
+    stop_event=None,
+    event_pump=None,
+    on_preview_frame=None,
+):
     """Run visual sensing and publish measurements to shared sensor state."""
 
     # Create these only when running this module independently.
@@ -271,10 +281,11 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
     last_wave_text = False
     wave_was_active = False
     last_face_data = None
+    last_seen_frame_id = None
+    last_preview_frame_id = None
+    last_preview_time = 0.0
 
-    fps_counter = 0
-    fps_timer = time.monotonic()
-    fps = 0.0
+    processing_frame_rate = RollingFrameRate()
 
     try:
         if not camera.isOpened():
@@ -288,21 +299,31 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
             if stop_event.is_set():
                 break
 
-            success, frame, _ = camera.read()
+            success, frame, frame_id = camera.read()
 
             if not success:
                 time.sleep(0.05)
                 continue
 
-            new_frame_counter += 1
+            is_new_frame = frame_id != last_seen_frame_id
+            if is_new_frame:
+                last_seen_frame_id = frame_id
+                new_frame_counter += 1
 
             frame = cv2.flip(frame, 1)  # mirror
             timestamp_ms = int((time.monotonic() - start_time) * 1000)
 
-            if new_frame_counter % PROCESS_EVERY_N == 0:
+            if (
+                is_new_frame
+                and new_frame_counter % PROCESS_EVERY_N == 0
+            ):
                 results = detector.detect(frame, timestamp_ms)
                 last_hand_landmarks_list = results.hand_landmarks
                 last_face_data = face_detector.detect(frame)
+                processing_frame_rate.record(
+                    frame_id,
+                    time.monotonic_ns(),
+                )
                 last_wave_text = False
 
                 # Extract latest visual measurements.
@@ -394,21 +415,45 @@ def main(sensor_manager=None, stop_event=None, event_pump=None):
                 cv2.putText(frame, "WAVE DETECTED!", (30, 50),
                             cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
 
-            fps_counter += 1
             now = time.monotonic()
-            if now - fps_timer >= 1.0:
-                fps = fps_counter / (now - fps_timer)
-                fps_counter = 0
-                fps_timer = now
+            now_ns = time.monotonic_ns()
+            acquisition_fps = camera.acquisition_frame_rate.fps(now_ns)
+            processing_fps = processing_frame_rate.fps(now_ns)
 
-            cv2.putText(frame, f"FPS: {fps:.1f}", (width - 150, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+            acquisition_text = (
+                "--" if acquisition_fps is None else f"{acquisition_fps:.1f}"
+            )
+            processing_text = (
+                "--" if processing_fps is None else f"{processing_fps:.1f}"
+            )
+            cv2.putText(
+                frame,
+                f"CAM {acquisition_text}  VISION {processing_text}",
+                (width - 310, 30),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (0, 255, 255),
+                2,
+            )
 
-            cv2.imshow("Larobot Hand Tracking", frame)
+            if on_preview_frame is None:
+                cv2.imshow("Larobot Hand Tracking", frame)
 
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                stop_event.set()
-                break
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    stop_event.set()
+                    break
+            elif (
+                frame_id != last_preview_frame_id
+                and now - last_preview_time >= 1 / PREVIEW_MAX_FPS
+            ):
+                on_preview_frame(
+                    frame,
+                    frame_id,
+                    acquisition_fps,
+                    processing_fps,
+                )
+                last_preview_frame_id = frame_id
+                last_preview_time = now
 
     finally:
         # Also stop the audio pipeline when the camera exits or fails.
