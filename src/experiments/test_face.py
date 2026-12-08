@@ -1,7 +1,7 @@
 
 import cv2
 
-from ..camera.face_detection import FaceDetector
+from ..camera.face_detector import FaceDetector
 
 
 def main():

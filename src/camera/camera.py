@@ -11,8 +11,8 @@ import numpy as np
 
 from .wave_detector import WaveDetector
 from .gestures import is_palm_open
-from .detection import HandDetector
-from .face_detection import FaceDetector
+from .hand_detector import HandDetector
+from .face_detector import FaceDetector
 
 from ..integration.sensor_manager import SensorManager
 
