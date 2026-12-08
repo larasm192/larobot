@@ -4,6 +4,7 @@ import logging
 import math
 import time
 from datetime import datetime, timezone
+from enum import Enum
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,26 +24,41 @@ CONFIRMATION_WINDOWS = 1
 SOCIAL_ACKNOWLEDGEMENT_SECONDS = 2.0
 END_OF_SONG_QUIET_SECONDS = 3.0
 DANCE_DURATION_SECONDS = 5.0
+END_OF_SONG_COOLDOWN_SECONDS = 1.5
+PLAYBACK_REARM_SECONDS = 1.0
+
+
+class _EndOfSongState(Enum):
+    PLAYING = "PLAYING"
+    SERVO_ACTIVE = "SERVO_ACTIVE"
+    COOLDOWN = "COOLDOWN"
+    WAITING_FOR_PLAYBACK = "WAITING_FOR_PLAYBACK"
 
 
 class BehaviourEngine:
     """Keep expressions, social acknowledgement, and movement independent."""
 
-    def __init__(self):
+    def __init__(self, cooldown_seconds=END_OF_SONG_COOLDOWN_SECONDS):
+        if not math.isfinite(cooldown_seconds) or cooldown_seconds < 0:
+            raise ValueError("cooldown_seconds must be finite and non-negative")
+
         self.musical_response = "listening"
         self.social_response = "idle"
         self.movement_response = "idle"
         self.overall_behaviour = "listening"
+        self._cooldown_seconds = float(cooldown_seconds)
 
         self._last_emotion_timestamp = None
         self._candidate_response = None
         self._candidate_count = 0
         self._last_wave_detected = False
         self._social_until = 0.0
+        self._detection_state = _EndOfSongState.PLAYING
         self._audio_was_active = False
         self._quiet_since = None
-        self._end_of_song_triggered = False
         self._dance_until = None
+        self._cooldown_until = None
+        self._playback_active_since = None
 
     def update(self, snapshot):
         """Update behaviour from one latest-value sensor snapshot."""
@@ -76,10 +92,68 @@ class BehaviourEngine:
         }
 
     def _update_movement(self, audio, now, transitions):
+        if self._detection_state is _EndOfSongState.SERVO_ACTIVE:
+            if now < self._dance_until:
+                self.movement_response = "dancing"
+                return
+
+            servo_finished_at = self._dance_until
+            self.movement_response = "idle"
+            self._dance_until = None
+            self._audio_was_active = False
+            self._quiet_since = None
+            self._playback_active_since = None
+            self._cooldown_until = (
+                servo_finished_at + self._cooldown_seconds
+            )
+            self._set_detection_state(
+                _EndOfSongState.COOLDOWN,
+                (
+                    f"servo duration {DANCE_DURATION_SECONDS:.1f}s elapsed; "
+                    f"cooldown {self._cooldown_seconds:.1f}s started"
+                ),
+            )
+
+        if self._detection_state is _EndOfSongState.COOLDOWN:
+            self.movement_response = "idle"
+            if now < self._cooldown_until:
+                return
+
+            self._cooldown_until = None
+            self._set_detection_state(
+                _EndOfSongState.WAITING_FOR_PLAYBACK,
+                f"cooldown of {self._cooldown_seconds:.1f}s elapsed",
+            )
+
+        if self._detection_state is _EndOfSongState.WAITING_FOR_PLAYBACK:
+            self.movement_response = "idle"
+            if audio.active is not True:
+                self._playback_active_since = None
+                return
+
+            if self._playback_active_since is None:
+                self._playback_active_since = now
+                return
+
+            active_duration = now - self._playback_active_since
+            if active_duration < PLAYBACK_REARM_SECONDS:
+                return
+
+            self._audio_was_active = True
+            self._quiet_since = None
+            self._playback_active_since = None
+            self._set_detection_state(
+                _EndOfSongState.PLAYING,
+                (
+                    "audio remained active for "
+                    f"{active_duration:.1f}s"
+                ),
+            )
+            return
+
         if audio.active is True:
             self._audio_was_active = True
             self._quiet_since = None
-            self._end_of_song_triggered = False
             self._dance_until = None
             self.movement_response = "idle"
             return
@@ -94,27 +168,25 @@ class BehaviourEngine:
             self.movement_response = "idle"
             return
 
-        if self._end_of_song_triggered:
-            self._finish_dance_if_due(now)
-            self.movement_response = (
-                "dancing" if self._dance_until is not None else "idle"
-            )
-            return
-
         if self._quiet_since is None:
             self._quiet_since = now
 
         quiet_duration = now - self._quiet_since
         if quiet_duration >= END_OF_SONG_QUIET_SECONDS:
-            self._end_of_song_triggered = True
             self._dance_until = now + DANCE_DURATION_SECONDS
             self.movement_response = "dancing"
+            self._audio_was_active = False
+            self._quiet_since = None
             self.musical_response = "listening"
             self._candidate_response = None
             self._candidate_count = 0
             _LOGGER.info(
                 "End of song detected after %.1f seconds of quiet",
                 quiet_duration,
+            )
+            self._set_detection_state(
+                _EndOfSongState.SERVO_ACTIVE,
+                f"{quiet_duration:.1f}s of continuous silence after audio",
             )
             self._record_transition(
                 f"song ended after {quiet_duration:.1f} seconds of quiet",
@@ -125,10 +197,15 @@ class BehaviourEngine:
         else:
             self.movement_response = "idle"
 
-    def _finish_dance_if_due(self, now):
-        if self._dance_until is not None and now >= self._dance_until:
-            self._dance_until = None
-            self.movement_response = "idle"
+    def _set_detection_state(self, new_state, reason):
+        previous_state = self._detection_state
+        self._detection_state = new_state
+        _LOGGER.info(
+            "End-of-song detector: %s -> %s (%s)",
+            previous_state.value,
+            new_state.value,
+            reason,
+        )
 
     def _update_emotion(self, audio, now, transitions):
         timestamp = audio.emotion_timestamp

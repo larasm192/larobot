@@ -3,7 +3,9 @@ from unittest.mock import patch
 
 from src.integration.behaviour_engine import (
     DANCE_DURATION_SECONDS,
+    END_OF_SONG_COOLDOWN_SECONDS,
     END_OF_SONG_QUIET_SECONDS,
+    PLAYBACK_REARM_SECONDS,
     BehaviourEngine,
 )
 from src.integration.sensor_data import (
@@ -87,58 +89,7 @@ class BehaviourEngineTests(unittest.TestCase):
                 "dancing",
             )
 
-    def test_dance_expires_once_until_audio_activity_rearms_it(self):
-        engine = BehaviourEngine()
-
-        dance_start = 1.0 + END_OF_SONG_QUIET_SECONDS
-        dance_end = dance_start + DANCE_DURATION_SECONDS
-        with patch(
-            "src.integration.behaviour_engine.time.monotonic",
-            side_effect=[
-                0.0,
-                1.0,
-                dance_start,
-                dance_end - 0.01,
-                dance_end,
-                20.0,
-                21.0,
-                22.0,
-                22.0 + END_OF_SONG_QUIET_SECONDS,
-            ],
-        ):
-            engine.update(make_snapshot(audio_active=True))
-            engine.update(make_snapshot(audio_active=False))
-            engine.update(make_snapshot(audio_active=False))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "dancing",
-            )
-
-            engine.update(make_snapshot(audio_active=False))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "dancing",
-            )
-            engine.update(make_snapshot(audio_active=False))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "idle",
-            )
-            engine.update(make_snapshot(audio_active=False))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "idle",
-            )
-            engine.update(make_snapshot(audio_active=True))
-            engine.update(make_snapshot(audio_active=False))
-            engine.update(make_snapshot(audio_active=False))
-
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "dancing",
-            )
-
-    def test_new_audio_cancels_dance_and_restarts_quiet_timer(self):
+    def test_servo_spikes_and_cooldown_noise_cannot_retrigger_end_of_song(self):
         engine = BehaviourEngine()
 
         with patch(
@@ -148,36 +99,136 @@ class BehaviourEngineTests(unittest.TestCase):
                 1.0,
                 1.0 + END_OF_SONG_QUIET_SECONDS,
                 5.0,
-                6.0,
-                6.0 + END_OF_SONG_QUIET_SECONDS - 0.01,
-                6.0 + END_OF_SONG_QUIET_SECONDS,
+                1.0 + END_OF_SONG_QUIET_SECONDS + DANCE_DURATION_SECONDS,
+                10.0,
+                (
+                    1.0
+                    + END_OF_SONG_QUIET_SECONDS
+                    + DANCE_DURATION_SECONDS
+                    + END_OF_SONG_COOLDOWN_SECONDS
+                ),
+                12.0,
+                15.0,
+            ],
+        ):
+            with self.assertLogs(
+                "src.integration.behaviour_engine",
+                level="INFO",
+            ) as captured:
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=False))
+
+        self.assertIn("PLAYING -> SERVO_ACTIVE", "\n".join(captured.output))
+        self.assertIn("SERVO_ACTIVE -> COOLDOWN", "\n".join(captured.output))
+        self.assertIn(
+            "COOLDOWN -> WAITING_FOR_PLAYBACK",
+            "\n".join(captured.output),
+        )
+        self.assertEqual(
+            engine._detection_state.value,
+            "WAITING_FOR_PLAYBACK",
+        )
+        self.assertEqual(engine.get_state()["movement_response"], "idle")
+        self.assertEqual(
+            sum(
+                "End of song detected" in line
+                for line in captured.output
+            ),
+            1,
+        )
+
+    def test_sustained_new_audio_rearms_and_can_end_normally(self):
+        engine = BehaviourEngine()
+
+        with patch(
+            "src.integration.behaviour_engine.time.monotonic",
+            side_effect=[
+                0.0,
+                1.0,
+                1.0 + END_OF_SONG_QUIET_SECONDS,
+                1.0 + END_OF_SONG_QUIET_SECONDS + DANCE_DURATION_SECONDS,
+                (
+                    1.0
+                    + END_OF_SONG_QUIET_SECONDS
+                    + DANCE_DURATION_SECONDS
+                    + END_OF_SONG_COOLDOWN_SECONDS
+                ),
+                11.0,
+                11.0 + PLAYBACK_REARM_SECONDS - 0.01,
+                11.0 + PLAYBACK_REARM_SECONDS,
+                13.0,
+                13.0 + END_OF_SONG_QUIET_SECONDS,
             ],
         ):
             engine.update(make_snapshot(audio_active=True))
             engine.update(make_snapshot(audio_active=False))
             engine.update(make_snapshot(audio_active=False))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "dancing",
-            )
-
+            engine.update(make_snapshot(audio_active=False))
+            engine.update(make_snapshot(audio_active=False))
             engine.update(make_snapshot(audio_active=True))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "idle",
-            )
-            engine.update(make_snapshot(audio_active=False))
-            engine.update(make_snapshot(audio_active=False))
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "idle",
-            )
-            engine.update(make_snapshot(audio_active=False))
+            engine.update(make_snapshot(audio_active=True))
+            with self.assertLogs(
+                "src.integration.behaviour_engine",
+                level="INFO",
+            ) as captured:
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=False))
 
-            self.assertEqual(
-                engine.get_state()["movement_response"],
-                "dancing",
-            )
+        logs = "\n".join(captured.output)
+        self.assertIn("WAITING_FOR_PLAYBACK -> PLAYING", logs)
+        self.assertIn("PLAYING -> SERVO_ACTIVE", logs)
+        self.assertEqual(engine.get_state()["movement_response"], "dancing")
+
+    def test_cooldown_tracks_configured_servo_duration(self):
+        engine = BehaviourEngine(cooldown_seconds=0.5)
+
+        with (
+            patch(
+                "src.integration.behaviour_engine.DANCE_DURATION_SECONDS",
+                2.0,
+            ),
+            patch(
+                "src.integration.behaviour_engine.time.monotonic",
+                side_effect=[
+                    0.0,
+                    1.0,
+                    1.0 + END_OF_SONG_QUIET_SECONDS,
+                    1.0 + END_OF_SONG_QUIET_SECONDS + 2.0 - 0.01,
+                    1.0 + END_OF_SONG_QUIET_SECONDS + 2.0,
+                    (
+                        1.0
+                        + END_OF_SONG_QUIET_SECONDS
+                        + 2.0
+                        + 0.5
+                    ),
+                ],
+            ),
+        ):
+            engine.update(make_snapshot(audio_active=True))
+            engine.update(make_snapshot(audio_active=False))
+            engine.update(make_snapshot(audio_active=False))
+            engine.update(make_snapshot(audio_active=True))
+            with self.assertLogs(
+                "src.integration.behaviour_engine",
+                level="INFO",
+            ) as captured:
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+
+        logs = "\n".join(captured.output)
+        self.assertIn("SERVO_ACTIVE -> COOLDOWN", logs)
+        self.assertIn("COOLDOWN -> WAITING_FOR_PLAYBACK", logs)
+        self.assertEqual(
+            engine._detection_state.value,
+            "WAITING_FOR_PLAYBACK",
+        )
 
     def test_startup_quiet_does_not_start_dancing(self):
         engine = BehaviourEngine()
