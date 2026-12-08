@@ -235,6 +235,29 @@ def normalise_text(text):
     ).strip()
 
 
+def _normalised_audio_rms(samples):
+    """Return RMS for audio samples already normalised to [-1.0, 1.0]."""
+
+    return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+
+
+def _skip_low_rms_segment(rms, start_sample, end_sample):
+    """Log and reject transcription windows below the active-audio threshold."""
+
+    if rms >= MIN_RMS:
+        return False
+
+    _LOGGER.info(
+        "Skipping Whisper transcription: RMS %.4f below minimum %.4f "
+        "(%.1f-%.1fs); reason: below minimum RMS threshold",
+        rms,
+        MIN_RMS,
+        start_sample / SAMPLE_RATE,
+        end_sample / SAMPLE_RATE,
+    )
+    return True
+
+
 def is_known_hallucination(text):
     """Return whether text matches a known non-speech Whisper hallucination."""
 
@@ -306,19 +329,7 @@ def transcription_worker(
                 stop_event.wait(0.25)
                 continue
 
-            input_rms = float(
-                np.sqrt(np.mean(np.square(audio, dtype=np.float64)))
-            )
-
-            # Normalise audio for Whisper.
-            TARGET_RMS = 0.05
-            MAX_GAIN = 8.0
-            MIN_INPUT_RMS = 0.0005
-
-            if input_rms < MIN_INPUT_RMS:
-                _LOGGER.debug("Whisper input is too quiet; skipping")
-                stop_event.wait(0.25)
-                continue
+            input_rms = _normalised_audio_rms(audio)
 
             if not np.isfinite(input_rms):
                 _LOGGER.warning(
@@ -326,6 +337,18 @@ def transcription_worker(
                 )
                 stop_event.wait(0.25)
                 continue
+
+            if _skip_low_rms_segment(
+                input_rms,
+                start_sample,
+                end_sample,
+            ):
+                stop_event.wait(0.25)
+                continue
+
+            # Normalise audio for Whisper.
+            TARGET_RMS = 0.05
+            MAX_GAIN = 8.0
 
             gain = min(TARGET_RMS / input_rms, MAX_GAIN)
 
@@ -342,6 +365,23 @@ def transcription_worker(
                 audio_for_whisper,
                 dtype=np.float32,
             )
+
+            queued_audio_rms = _normalised_audio_rms(audio)
+            if not np.isfinite(queued_audio_rms):
+                _LOGGER.warning(
+                    "Whisper input RMS is non-finite before submission; "
+                    "skipping"
+                )
+                stop_event.wait(0.25)
+                continue
+
+            if _skip_low_rms_segment(
+                queued_audio_rms,
+                start_sample,
+                end_sample,
+            ):
+                stop_event.wait(0.25)
+                continue
 
             segments, info = whisper_model.transcribe(
                 audio_for_whisper,

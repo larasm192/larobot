@@ -1,3 +1,4 @@
+import queue
 import unittest
 from unittest import mock
 
@@ -6,11 +7,14 @@ import numpy as np
 from src.audio.feature_logger import (
     BpmTracker,
     _log_rms_state,
+    _normalised_audio_rms,
     calculate_features,
     estimate_tempo,
     is_known_hallucination,
     should_estimate_tempo,
+    transcription_worker,
 )
+from src.audio.key_config import MIN_RMS, SAMPLE_RATE
 
 
 class KnownHallucinationTests(unittest.TestCase):
@@ -48,6 +52,92 @@ class KnownHallucinationTests(unittest.TestCase):
 
         self.assertFalse(was_zero)
         self.assertIn("no longer 0.0", logs.records[0].getMessage())
+
+
+class TranscriptionRmsGateTests(unittest.TestCase):
+    class StopAfterWait:
+        def __init__(self):
+            self.stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, _timeout):
+            self.stopped = True
+
+    def _run_worker(self, audio, rms_values=None):
+        audio_buffer = mock.Mock()
+        audio_buffer.snapshot_with_position.return_value = (
+            20.0,
+            audio,
+            0,
+        )
+        whisper_model = mock.Mock()
+        stop_event = self.StopAfterWait()
+        output_queue = queue.Queue()
+        sensor_manager = mock.Mock()
+
+        rms_patch = (
+            mock.patch(
+                "src.audio.feature_logger._normalised_audio_rms",
+                side_effect=rms_values,
+            )
+            if rms_values is not None
+            else mock.patch(
+                "src.audio.feature_logger._normalised_audio_rms",
+                wraps=_normalised_audio_rms,
+            )
+        )
+
+        with rms_patch as measure_rms:
+            transcription_worker(
+                audio_buffer,
+                whisper_model,
+                stop_event,
+                output_queue,
+                sensor_manager,
+            )
+
+        return whisper_model, output_queue, sensor_manager, measure_rms
+
+    def test_quiet_window_is_skipped_without_downstream_updates(self):
+        audio = np.full(SAMPLE_RATE * 20, MIN_RMS / 2, dtype=np.float32)
+
+        with self.assertLogs("src.audio.feature_logger", level="INFO") as logs:
+            model, output_queue, sensor_manager, _ = self._run_worker(audio)
+
+        model.transcribe.assert_not_called()
+        self.assertTrue(output_queue.empty())
+        sensor_manager.update_audio.assert_not_called()
+        skip_logs = [
+            record.getMessage()
+            for record in logs.records
+            if "Skipping Whisper transcription" in record.getMessage()
+        ]
+        self.assertEqual(len(skip_logs), 1)
+        self.assertIn(f"minimum {MIN_RMS:.4f}", skip_logs[0])
+        self.assertIn("(0.0-20.0s)", skip_logs[0])
+        self.assertIn("reason:", skip_logs[0])
+
+    def test_rms_is_rechecked_immediately_before_whisper_submission(self):
+        audio = np.full(SAMPLE_RATE * 20, MIN_RMS, dtype=np.float32)
+
+        with self.assertLogs("src.audio.feature_logger", level="INFO") as logs:
+            model, output_queue, sensor_manager, measure_rms = self._run_worker(
+                audio,
+                rms_values=[MIN_RMS, MIN_RMS / 2],
+            )
+
+        self.assertEqual(measure_rms.call_count, 2)
+        model.transcribe.assert_not_called()
+        self.assertTrue(output_queue.empty())
+        sensor_manager.update_audio.assert_not_called()
+        self.assertTrue(
+            any(
+                "Skipping Whisper transcription" in record.getMessage()
+                for record in logs.records
+            )
+        )
 
 
 class TempoPipelineTests(unittest.TestCase):
