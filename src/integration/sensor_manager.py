@@ -86,22 +86,3 @@ class SensorManager:
                 audio=replace(self._audio_data),
                 visual=replace(self._visual_data),
             )
-
-    def reset_audio(self):
-        """Reset audio measurements without affecting visual data."""
-
-        with self._lock:
-            self._audio_data = AudioSensorData()
-
-    def reset_visual(self):
-        """Reset visual measurements without affecting audio data."""
-
-        with self._lock:
-            self._visual_data = VisualSensorData()
-
-    def reset(self):
-        """Reset all sensor measurements."""
-
-        with self._lock:
-            self._audio_data = AudioSensorData()
-            self._visual_data = VisualSensorData()

@@ -488,7 +488,11 @@ def main(
     if bpm_tracker is None:
         bpm_tracker = BpmTracker()
 
-    model_path = Path(__file__).resolve().parent / "deeptemp-k16-3.pb"
+    model_path = (
+        Path(__file__).resolve().parents[2]
+        / "models"
+        / "deeptemp-k16-3.pb"
+    )
 
     tempo_cnn = TempoCNN(
         graphFilename=str(model_path)
