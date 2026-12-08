@@ -6,6 +6,7 @@ from src.integration.behaviour_engine import (
     END_OF_SONG_COOLDOWN_SECONDS,
     END_OF_SONG_QUIET_SECONDS,
     PLAYBACK_REARM_SECONDS,
+    SOCIAL_ACKNOWLEDGEMENT_SECONDS,
     BehaviourEngine,
 )
 from src.integration.sensor_data import (
@@ -228,6 +229,63 @@ class BehaviourEngineTests(unittest.TestCase):
         self.assertEqual(
             engine._detection_state.value,
             "WAITING_FOR_PLAYBACK",
+        )
+
+    def test_wave_servo_noise_is_ignored_until_playback_rearms(self):
+        engine = BehaviourEngine()
+        wave_started_at = 1.0
+        wave_finished_at = wave_started_at + SOCIAL_ACKNOWLEDGEMENT_SECONDS
+        cooldown_finished_at = (
+            wave_finished_at + END_OF_SONG_COOLDOWN_SECONDS
+        )
+
+        with patch(
+            "src.integration.behaviour_engine.time.monotonic",
+            side_effect=[
+                0.0,
+                wave_started_at,
+                1.5,
+                wave_finished_at,
+                cooldown_finished_at - 0.01,
+                cooldown_finished_at,
+                cooldown_finished_at + 0.5,
+                cooldown_finished_at + 1.5,
+                cooldown_finished_at + 2.5,
+                cooldown_finished_at + 2.5 + END_OF_SONG_QUIET_SECONDS,
+            ],
+        ):
+            with self.assertLogs(
+                "src.integration.behaviour_engine",
+                level="INFO",
+            ) as captured:
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(
+                    make_snapshot(
+                        wave_detected=True,
+                        audio_active=False,
+                    )
+                )
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=True))
+                engine.update(make_snapshot(audio_active=False))
+                engine.update(make_snapshot(audio_active=False))
+
+        logs = "\n".join(captured.output)
+        self.assertIn("PLAYING -> SERVO_ACTIVE", logs)
+        self.assertIn("SERVO_ACTIVE -> COOLDOWN", logs)
+        self.assertIn("COOLDOWN -> WAITING_FOR_PLAYBACK", logs)
+        self.assertIn("WAITING_FOR_PLAYBACK -> PLAYING", logs)
+        self.assertEqual(
+            sum("End of song detected" in line for line in captured.output),
+            1,
+        )
+        self.assertEqual(
+            engine._detection_state.value,
+            "SERVO_ACTIVE",
         )
 
     def test_startup_quiet_does_not_start_dancing(self):

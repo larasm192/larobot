@@ -57,6 +57,8 @@ class BehaviourEngine:
         self._audio_was_active = False
         self._quiet_since = None
         self._dance_until = None
+        self._servo_active_since = None
+        self._servo_active_until = None
         self._cooldown_until = None
         self._playback_active_since = None
 
@@ -67,7 +69,6 @@ class BehaviourEngine:
         transitions = []
 
         self._update_emotion(snapshot.audio, now, transitions)
-        self._update_movement(snapshot.audio, now, transitions)
         self._update_wave(snapshot.visual, now, transitions)
 
         if self.social_response != "idle" and now >= self._social_until:
@@ -79,6 +80,7 @@ class BehaviourEngine:
                 transitions,
             )
 
+        self._update_movement(snapshot.audio, now, transitions)
         return transitions
 
     def get_state(self):
@@ -93,23 +95,26 @@ class BehaviourEngine:
 
     def _update_movement(self, audio, now, transitions):
         if self._detection_state is _EndOfSongState.SERVO_ACTIVE:
-            if now < self._dance_until:
+            if self._dance_until is not None and now < self._dance_until:
                 self.movement_response = "dancing"
+            else:
+                self.movement_response = "idle"
+                self._dance_until = None
+
+            if now < self._servo_active_until:
                 return
 
-            servo_finished_at = self._dance_until
-            self.movement_response = "idle"
-            self._dance_until = None
+            servo_duration = now - self._servo_active_since
+            self._servo_active_since = None
+            self._servo_active_until = None
             self._audio_was_active = False
             self._quiet_since = None
             self._playback_active_since = None
-            self._cooldown_until = (
-                servo_finished_at + self._cooldown_seconds
-            )
+            self._cooldown_until = now + self._cooldown_seconds
             self._set_detection_state(
                 _EndOfSongState.COOLDOWN,
                 (
-                    f"servo duration {DANCE_DURATION_SECONDS:.1f}s elapsed; "
+                    f"servo stopped after {servo_duration:.1f}s; "
                     f"cooldown {self._cooldown_seconds:.1f}s started"
                 ),
             )
@@ -160,7 +165,6 @@ class BehaviourEngine:
 
         if audio.active is not False:
             self._quiet_since = None
-            self._finish_dance_if_due(now)
             return
 
         if not self._audio_was_active:
@@ -175,8 +179,6 @@ class BehaviourEngine:
         if quiet_duration >= END_OF_SONG_QUIET_SECONDS:
             self._dance_until = now + DANCE_DURATION_SECONDS
             self.movement_response = "dancing"
-            self._audio_was_active = False
-            self._quiet_since = None
             self.musical_response = "listening"
             self._candidate_response = None
             self._candidate_count = 0
@@ -184,8 +186,9 @@ class BehaviourEngine:
                 "End of song detected after %.1f seconds of quiet",
                 quiet_duration,
             )
-            self._set_detection_state(
-                _EndOfSongState.SERVO_ACTIVE,
+            self._start_servo_activity(
+                now,
+                self._dance_until,
                 f"{quiet_duration:.1f}s of continuous silence after audio",
             )
             self._record_transition(
@@ -196,6 +199,22 @@ class BehaviourEngine:
             )
         else:
             self.movement_response = "idle"
+
+    def _start_servo_activity(self, now, active_until, reason):
+        if self._detection_state is not _EndOfSongState.SERVO_ACTIVE:
+            self._servo_active_since = now
+            self._servo_active_until = active_until
+            self._cooldown_until = None
+            self._set_detection_state(_EndOfSongState.SERVO_ACTIVE, reason)
+        else:
+            self._servo_active_until = max(
+                self._servo_active_until,
+                active_until,
+            )
+
+        self._audio_was_active = False
+        self._quiet_since = None
+        self._playback_active_since = None
 
     def _set_detection_state(self, new_state, reason):
         previous_state = self._detection_state
@@ -256,6 +275,14 @@ class BehaviourEngine:
         if wave_detected and not self._last_wave_detected:
             self.social_response = "acknowledging"
             self._social_until = now + SOCIAL_ACKNOWLEDGEMENT_SECONDS
+            self._start_servo_activity(
+                now,
+                self._social_until,
+                (
+                    "wave acknowledgement; "
+                    f"servo active for {SOCIAL_ACKNOWLEDGEMENT_SECONDS:.1f}s"
+                ),
+            )
             self._record_transition(
                 "wave detected; social acknowledgement",
                 "wave_detected=True",
