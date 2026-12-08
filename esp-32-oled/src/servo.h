@@ -9,7 +9,6 @@ class ServoController
 {
 public:
   void begin();
-  void setBPM(float bpm);
   void triggerWave();
   void startDance();
   void stopMovement();
@@ -31,8 +30,6 @@ private:
   static constexpr int MAX_SAFE_ANGLE = 135;
   static constexpr int WAVE_AMPLITUDE = 30;
   static constexpr int DANCE_AMPLITUDE = 20;
-  static constexpr float MIN_BPM = 50.0f;
-  static constexpr float MAX_BPM = 180.0f;
 
   static constexpr unsigned long UPDATE_INTERVAL_MS = 20;
   static constexpr unsigned long WAVE_PERIOD_MS = 600;
@@ -53,7 +50,6 @@ private:
       SERVO_2_NEUTRAL_ANGLE};
   int lastWrittenAngles[SERVO_COUNT] = {-1, -1};
 
-  float currentBPM = 0.0f;
   Mode mode = Mode::Idle;
   unsigned long modeStartTime = 0;
   unsigned long lastUpdateTime = 0;

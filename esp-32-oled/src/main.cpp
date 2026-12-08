@@ -8,8 +8,6 @@
 
 #include <ctype.h>
 #include <string.h>
-#include <stdlib.h>
-#include <math.h>
 
 #include "animation.h"
 #include "face.h"
@@ -80,23 +78,6 @@ bool parseExpression(char *command, Expression &expression)
   return true;
 }
 
-// BPM is retained for future work; it does not select a servo mode.
-bool parseBPM(const char *command, float &bpm)
-{
-  char *endPointer;
-  const float parsedBPM = strtof(command + 4, &endPointer);
-
-  if (endPointer == command + 4 ||
-      *endPointer != '\0' ||
-      !isfinite(parsedBPM))
-  {
-    return false;
-  }
-
-  bpm = parsedBPM;
-  return true;
-}
-
 // --------------------------------------------------
 // UDP command reception
 // --------------------------------------------------
@@ -162,27 +143,6 @@ void receiveCommand()
   {
     command[index] = static_cast<char>(
         toupper(static_cast<unsigned char>(command[index])));
-  }
-
-  if (strncmp(command, "BPM:", 4) == 0)
-  {
-    float bpm;
-    if (!parseBPM(command, bpm))
-    {
-      Serial.println("Invalid BPM command");
-      return;
-    }
-
-    if (bpm < 0.0f)
-    {
-      Serial.println("Ignored negative BPM");
-      return;
-    }
-
-    servoController.setBPM(bpm);
-    Serial.print("Stored BPM for future use: ");
-    Serial.println(bpm);
-    return;
   }
 
   if (strcmp(command, "WAVE") == 0)

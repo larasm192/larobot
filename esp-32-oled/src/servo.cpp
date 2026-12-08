@@ -28,17 +28,6 @@ void ServoController::begin()
   }
 }
 
-void ServoController::setBPM(float bpm)
-{
-  if (bpm <= 0.0f)
-  {
-    currentBPM = 0.0f;
-    return;
-  }
-
-  currentBPM = constrain(bpm, MIN_BPM, MAX_BPM);
-}
-
 void ServoController::triggerWave()
 {
   beginMovement(Mode::Waving, millis());
