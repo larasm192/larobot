@@ -206,6 +206,23 @@ class TempoPipelineTests(unittest.TestCase):
         self.assertEqual(tracker.raw_bpm, 180.0)
         self.assertEqual(tracker.confidence, 0.8)
 
+    def test_half_and_double_time_estimates_keep_accepted_tempo(self):
+        for alternate_bpm in (60.0, 240.0):
+            with self.subTest(alternate_bpm=alternate_bpm):
+                tracker = BpmTracker()
+                tracker.update(120.0, 0.8)
+
+                raw, accepted, confidence = tracker.update(
+                    alternate_bpm,
+                    0.6,
+                )
+
+                self.assertEqual(raw, alternate_bpm)
+                self.assertEqual(accepted, 120.0)
+                self.assertEqual(confidence, 0.6)
+                self.assertEqual(list(tracker.history), [120.0])
+                self.assertEqual(tracker.candidate_count, 0)
+
     def test_genuine_tempo_change_is_confirmed_after_three_estimates(self):
         tracker = BpmTracker()
         for bpm in (120.0, 120.0, 120.0):

@@ -47,6 +47,7 @@ TRANSCRIPTION_WINDOW_SECONDS = 20
 TRANSCRIPTION_INTERVAL_SECONDS = 15
 FEATURE_WINDOW_SECONDS = 1
 FEATURE_UPDATE_INTERVAL = 0.25
+HALF_DOUBLE_TIME_TOLERANCE = 5.0
 KNOWN_HALLUCINATIONS = {"thank you for watching", "see you in the next video", "thank you very much for your time, and i'll see you in the next video"}
 
 audio_buffer = AudioRingBuffer(
@@ -113,8 +114,8 @@ class BpmTracker:
     The median stabilizes small fluctuations. A change is provisional until
     three estimates differ from the accepted tempo and remain within the
     configurable candidate tolerance. This delays a genuine change briefly,
-    but avoids promoting isolated outliers. A downshift or ramp is handled
-    identically to an upshift.
+    but avoids promoting isolated outliers. Half/double-time alternatives are
+    ignored rather than treated as genuine tempo changes.
     """
 
     def __init__(
@@ -150,6 +151,17 @@ class BpmTracker:
             and np.isfinite(value)
         )
 
+    def _is_half_double_time(self, bpm):
+        if self.accepted_bpm is None:
+            return False
+
+        return (
+            abs(bpm * 2 - self.accepted_bpm)
+            < HALF_DOUBLE_TIME_TOLERANCE
+            or abs(bpm - self.accepted_bpm * 2)
+            < HALF_DOUBLE_TIME_TOLERANCE
+        )
+
     def update(self, raw_bpm, confidence=None):
         """Return (raw BPM, accepted BPM, model confidence) for one estimate."""
 
@@ -166,6 +178,10 @@ class BpmTracker:
 
         self.raw_bpm = raw_bpm
         self.confidence = confidence
+
+        if self._is_half_double_time(raw_bpm):
+            return self.raw_bpm, self.accepted_bpm, self.confidence
+
         self.history.append(raw_bpm)
 
         if self.accepted_bpm is None:
