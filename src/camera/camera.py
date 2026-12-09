@@ -16,6 +16,7 @@ from .face_detector import FaceDetector
 
 from ..integration.sensor_manager import SensorManager
 from .fps import RollingFrameRate
+from .presence import PerformerPresenceTracker
 
 PROCESS_EVERY_N = 2
 PREVIEW_MAX_FPS = 15
@@ -272,6 +273,7 @@ def main(
     detector = HandDetector()
     face_detector = FaceDetector()
     wave_detector = WaveDetector()
+    presence_tracker = PerformerPresenceTracker()
     start_time = time.monotonic()
     new_frame_counter = 0
 
@@ -281,6 +283,7 @@ def main(
     last_wave_text = False
     wave_was_active = False
     last_face_data = None
+    last_person_present = False
     last_seen_frame_id = None
     last_preview_frame_id = None
     last_preview_time = 0.0
@@ -359,14 +362,29 @@ def main(
                     bool(last_face_data)
                     and last_face_data.get("person_present", False)
                 )
+                presence_timestamp = time.monotonic()
+                person_present, performer_arrived = presence_tracker.update(
+                    person_present,
+                    presence_timestamp,
+                )
 
                 # Publish visual measurements to shared sensor state.
-                sensor_manager.update_visual(
-                    person_present=person_present,
-                    hand_detected=hand_detected,
-                    palm_open=palm_open,
-                    wave_detected=wave_detected,
-                )
+                visual_measurements = {
+                    "face_detected": bool(
+                        last_face_data
+                        and last_face_data.get("person_present", False)
+                    ),
+                    "person_present": person_present,
+                    "hand_detected": hand_detected,
+                    "palm_open": palm_open,
+                    "wave_detected": wave_detected,
+                }
+                if performer_arrived:
+                    visual_measurements[
+                        "performer_arrival_timestamp"
+                    ] = presence_timestamp
+                sensor_manager.update_visual(**visual_measurements)
+                last_person_present = person_present
 
             # Draw overlay using the most recent inference result
             height, width, _ = frame.shape
@@ -382,25 +400,19 @@ def main(
                     2
                 )
 
-                cv2.putText(
-                    frame,
-                    "PERFORMER DETECTED",
-                    (30, 70),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (255, 0, 255),
-                    2
-                )
-            else:
-                cv2.putText(
-                    frame,
-                    "NO PERFORMER",
-                    (30, 70),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (0, 0, 255),
-                    2
-                )
+            cv2.putText(
+                frame,
+                (
+                    "PERFORMER PRESENT"
+                    if last_person_present
+                    else "PERFORMER ABSENT"
+                ),
+                (30, 70),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (255, 0, 255) if last_person_present else (0, 0, 255),
+                2
+            )
 
             for hand_landmarks in last_hand_landmarks_list:
                 if is_palm_open(hand_landmarks):

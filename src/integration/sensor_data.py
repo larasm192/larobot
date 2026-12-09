@@ -49,7 +49,9 @@ class VisualSensorData:
     timestamp: float = field(default_factory=time.monotonic)
 
     # Performer presence
+    face_detected: Optional[bool] = None
     person_present: Optional[bool] = None
+    performer_arrival_timestamp: Optional[float] = None
 
     # Hand movement
     hand_detected: Optional[bool] = None

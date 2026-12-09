@@ -290,11 +290,13 @@ class LiveMonitorWindow(QWidget):
 
         visual_statuses = QGridLayout()
         visual_statuses.setSpacing(10)
+        self.face_label = QLabel()
         self.presence_label = QLabel()
         self.wave_label = QLabel()
         self.palm_label = QLabel()
         for column, (label, title) in enumerate(
             (
+                (self.face_label, "FACE"),
                 (self.presence_label, "PERFORMER"),
                 (self.wave_label, "WAVE"),
                 (self.palm_label, "PALM"),
@@ -488,12 +490,14 @@ class LiveMonitorWindow(QWidget):
         elif value:
             status, color = {
                 "PERFORMER": ("PRESENT", _TEAL),
+                "FACE": ("DETECTED", _TEAL),
                 "WAVE": ("DETECTED", _TEAL),
                 "PALM": ("OPEN", _TEAL),
             }[title]
         else:
             status, color = {
                 "PERFORMER": ("NOT DETECTED", _MUTED),
+                "FACE": ("NOT DETECTED", _MUTED),
                 "WAVE": ("NOT DETECTED", _MUTED),
                 "PALM": ("CLOSED", _MUTED),
             }[title]
@@ -526,6 +530,11 @@ class LiveMonitorWindow(QWidget):
             visual.timestamp_utc is not None
             and self._last_camera_frame_time is not None
             and now - self._last_camera_frame_time <= _CAMERA_STALE_SECONDS
+        )
+        self._set_indicator(
+            self.face_label,
+            "FACE",
+            visual.face_detected if available else None,
         )
         self._set_indicator(
             self.presence_label,

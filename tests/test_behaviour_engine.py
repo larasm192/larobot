@@ -5,6 +5,7 @@ from src.integration.behaviour_engine import (
     DANCE_DURATION_SECONDS,
     END_OF_SONG_COOLDOWN_SECONDS,
     END_OF_SONG_QUIET_SECONDS,
+    PERFORMER_ARRIVAL_RESPONSE_SECONDS,
     PLAYBACK_REARM_SECONDS,
     SOCIAL_ACKNOWLEDGEMENT_SECONDS,
     BehaviourEngine,
@@ -22,6 +23,7 @@ def make_snapshot(
     confidence=None,
     wave_detected=False,
     audio_active=None,
+    arrival_timestamp=None,
 ):
     return SensorSnapshot(
         audio=AudioSensorData(
@@ -30,7 +32,10 @@ def make_snapshot(
             lyric_emotion_confidence=confidence,
             active=audio_active,
         ),
-        visual=VisualSensorData(wave_detected=wave_detected),
+        visual=VisualSensorData(
+            wave_detected=wave_detected,
+            performer_arrival_timestamp=arrival_timestamp,
+        ),
     )
 
 
@@ -341,6 +346,98 @@ class BehaviourEngineTests(unittest.TestCase):
             wave_transitions[0]["overall_behaviour"],
             "acknowledging + happy",
         )
+
+    def test_arrival_response_expires_and_latest_lyric_emotion_resumes(self):
+        engine = BehaviourEngine()
+
+        with patch(
+            "src.integration.behaviour_engine.time.monotonic",
+            side_effect=[
+                0.0,
+                1.0,
+                PERFORMER_ARRIVAL_RESPONSE_SECONDS - 0.01,
+                PERFORMER_ARRIVAL_RESPONSE_SECONDS,
+            ],
+        ):
+            engine.update(make_snapshot(arrival_timestamp=0.0))
+            self.assertEqual(engine.get_state()["overall_behaviour"], "surprised")
+
+            engine.update(
+                make_snapshot(
+                    1.0,
+                    "joy",
+                    0.9,
+                    arrival_timestamp=0.0,
+                )
+            )
+            self.assertEqual(engine.get_state()["musical_response"], "happy")
+            self.assertEqual(engine.get_state()["overall_behaviour"], "surprised")
+
+            engine.update(make_snapshot(arrival_timestamp=0.0))
+            self.assertEqual(engine.get_state()["overall_behaviour"], "surprised")
+
+            engine.update(make_snapshot(arrival_timestamp=0.0))
+
+        state = engine.get_state()
+        self.assertEqual(state["arrival_response"], "idle")
+        self.assertEqual(state["overall_behaviour"], "happy")
+
+    def test_wave_priority_over_arrival_and_arrival_expiry_resume_music(self):
+        engine = BehaviourEngine()
+
+        with patch(
+            "src.integration.behaviour_engine.time.monotonic",
+            side_effect=[
+                0.0,
+                SOCIAL_ACKNOWLEDGEMENT_SECONDS + 0.01,
+                PERFORMER_ARRIVAL_RESPONSE_SECONDS + 0.01,
+            ],
+        ):
+            engine.update(
+                make_snapshot(
+                    wave_detected=True,
+                    arrival_timestamp=0.0,
+                )
+            )
+            state = engine.get_state()
+            self.assertEqual(state["social_response"], "acknowledging")
+            self.assertEqual(
+                state["overall_behaviour"],
+                "acknowledging + listening",
+            )
+
+            engine.update(
+                make_snapshot(
+                    wave_detected=False,
+                    arrival_timestamp=0.0,
+                )
+            )
+            self.assertEqual(engine.get_state()["overall_behaviour"], "surprised")
+
+            engine.update(make_snapshot(arrival_timestamp=0.0))
+
+        state = engine.get_state()
+        self.assertEqual(state["arrival_response"], "idle")
+        self.assertEqual(state["overall_behaviour"], "listening")
+
+    def test_expired_arrival_event_does_not_replace_current_expression(self):
+        engine = BehaviourEngine()
+
+        with patch(
+            "src.integration.behaviour_engine.time.monotonic",
+            return_value=PERFORMER_ARRIVAL_RESPONSE_SECONDS + 1,
+        ):
+            engine.update(
+                make_snapshot(
+                    1.0,
+                    "sadness",
+                    0.9,
+                    arrival_timestamp=0.0,
+                )
+            )
+
+        self.assertEqual(engine.get_state()["arrival_response"], "idle")
+        self.assertEqual(engine.get_state()["overall_behaviour"], "sad")
 
 
 if __name__ == "__main__":

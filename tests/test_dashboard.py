@@ -227,6 +227,7 @@ class DashboardWindowTests(unittest.TestCase):
     def test_perception_and_behaviour_values_use_existing_outputs(self):
         manager = SensorManager()
         manager.update_visual(
+            face_detected=True,
             person_present=True,
             hand_detected=True,
             palm_open=False,
@@ -246,11 +247,17 @@ class DashboardWindowTests(unittest.TestCase):
         )
         window.refresh()
 
+        self.assertIn("DETECTED", window.face_label.text())
         self.assertIn("PRESENT", window.presence_label.text())
         self.assertIn("DETECTED", window.wave_label.text())
         self.assertIn("CLOSED", window.palm_label.text())
         self.assertEqual(window.lyrics_label.text(), "Hello there")
         self.assertEqual(window.emotion_label.text(), "joy  ·  score 0.82")
+
+        manager.update_visual(face_detected=True, person_present=False)
+        window.refresh()
+        self.assertIn("DETECTED", window.face_label.text())
+        self.assertIn("NOT DETECTED", window.presence_label.text())
 
         manager.update_visual(hand_detected=False, palm_open=False)
         window.set_camera_frame(

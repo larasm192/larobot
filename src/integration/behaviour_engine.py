@@ -22,6 +22,7 @@ EMOTION_RESPONSES = {
 MIN_EMOTION_CONFIDENCE = 0.35
 CONFIRMATION_WINDOWS = 1
 SOCIAL_ACKNOWLEDGEMENT_SECONDS = 2.0
+PERFORMER_ARRIVAL_RESPONSE_SECONDS = 3.0
 END_OF_SONG_QUIET_SECONDS = 3.0
 DANCE_DURATION_SECONDS = 5.0
 END_OF_SONG_COOLDOWN_SECONDS = 1.5
@@ -44,6 +45,7 @@ class BehaviourEngine:
 
         self.musical_response = "listening"
         self.social_response = "idle"
+        self.arrival_response = "idle"
         self.movement_response = "idle"
         self.overall_behaviour = "listening"
         self._cooldown_seconds = float(cooldown_seconds)
@@ -52,6 +54,8 @@ class BehaviourEngine:
         self._candidate_response = None
         self._candidate_count = 0
         self._last_wave_detected = False
+        self._last_arrival_timestamp = None
+        self._arrival_until = None
         self._social_until = 0.0
         self._detection_state = _EndOfSongState.PLAYING
         self._audio_was_active = False
@@ -68,7 +72,14 @@ class BehaviourEngine:
         now = time.monotonic()
         transitions = []
 
+        arrival_was_active = self.arrival_response == "surprised"
         self._update_emotion(snapshot.audio, now, transitions)
+        self._update_arrival(snapshot.visual, now)
+        self.arrival_response = (
+            "surprised"
+            if self._arrival_until is not None and now < self._arrival_until
+            else "idle"
+        )
         self._update_wave(snapshot.visual, now, transitions)
 
         if self.social_response != "idle" and now >= self._social_until:
@@ -76,6 +87,21 @@ class BehaviourEngine:
             self._record_transition(
                 "wave acknowledgement duration elapsed",
                 "acknowledgement timeout",
+                now,
+                transitions,
+            )
+
+        if self.arrival_response == "surprised" and not arrival_was_active:
+            self._record_transition(
+                "performer arrival response started",
+                "performer_arrived=True",
+                now,
+                transitions,
+            )
+        elif arrival_was_active and self.arrival_response == "idle":
+            self._record_transition(
+                "performer arrival response expired",
+                "performer_arrival_timeout",
                 now,
                 transitions,
             )
@@ -89,6 +115,7 @@ class BehaviourEngine:
         return {
             "musical_response": self.musical_response,
             "social_response": self.social_response,
+            "arrival_response": self.arrival_response,
             "movement_response": self.movement_response,
             "overall_behaviour": self.overall_behaviour,
         }
@@ -292,6 +319,19 @@ class BehaviourEngine:
 
         self._last_wave_detected = wave_detected
 
+    def _update_arrival(self, visual, now):
+        timestamp = visual.performer_arrival_timestamp
+        if timestamp is None or (
+            self._last_arrival_timestamp is not None
+            and timestamp <= self._last_arrival_timestamp
+        ):
+            return
+
+        self._last_arrival_timestamp = timestamp
+        arrival_until = timestamp + PERFORMER_ARRIVAL_RESPONSE_SECONDS
+        if arrival_until > now:
+            self._arrival_until = arrival_until
+
     def _record_transition(self, reason, trigger, now, transitions):
         new_behaviour = self._combined_behaviour()
         if new_behaviour == self.overall_behaviour:
@@ -309,6 +349,7 @@ class BehaviourEngine:
                 "reason": reason,
                 "musical_response": self.musical_response,
                 "social_response": self.social_response,
+                "arrival_response": self.arrival_response,
                 "overall_behaviour": new_behaviour,
             }
         )
@@ -316,4 +357,6 @@ class BehaviourEngine:
     def _combined_behaviour(self):
         if self.social_response != "idle":
             return f"{self.social_response} + {self.musical_response}"
+        if self.arrival_response == "surprised":
+            return "surprised"
         return self.musical_response

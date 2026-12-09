@@ -25,7 +25,9 @@ _AUDIO_VALUE_FIELDS = (
     "lyric_emotion_confidence",
 )
 _VISUAL_VALUE_FIELDS = (
+    "face_detected",
     "person_present",
+    "performer_arrival_timestamp",
     "hand_detected",
     "palm_open",
     "wave_detected",
@@ -52,6 +54,7 @@ FIELDNAMES = (
     *_VISUAL_VALUE_FIELDS,
     "musical_response",
     "social_response",
+    "arrival_response",
     "movement_response",
     "overall_behaviour",
     "transition_timestamp_utc",
