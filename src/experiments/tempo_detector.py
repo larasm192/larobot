@@ -5,28 +5,23 @@ from collections import deque
 
 import librosa
 import numpy as np
-import sounddevice as sd
 
-SAMPLE_RATE = 22050
-BLOCK_SIZE = 1024
-WINDOW_SECONDS = 12
+from ..audio.key_config import (
+    MIN_RMS,
+    SAMPLE_RATE,
+    TEMPO_WINDOW_SECONDS,
+    UDP_PORT,
+)
+from ..audio.udp_audio import AudioRingBuffer, UDPAudioReceiver
+
+
+WINDOW_SECONDS = TEMPO_WINDOW_SECONDS
 UPDATE_INTERVAL = 2
-MIN_RMS = 0.001
 
 CANDIDATE_REQUIRED = 3
 CANDIDATE_TOLERANCE = 5
 TEMPO_CHANGE_THRESHOLD = 20
 HALF_DOUBLE_TIME_TOLERANCE = 5
-
-audio_buffer = deque(maxlen=SAMPLE_RATE * WINDOW_SECONDS)
-
-
-def audio_callback(indata, _frames, _time_info, status):
-    """Collect incoming microphone samples."""
-    if status:
-        print(status)
-
-    audio_buffer.extend(indata[:, 0])
 
 
 def is_audio_active(samples):
@@ -108,50 +103,45 @@ def main():
     candidate_count = 0
 
     last_update = time.monotonic()
+    audio_buffer = AudioRingBuffer(SAMPLE_RATE * WINDOW_SECONDS)
+    receiver = UDPAudioReceiver(UDP_PORT, ring_buffer=audio_buffer)
 
-    print("Listening for music... Press Ctrl+C to stop.")
+    print("Listening to ESP32 mic stream... Press Ctrl+C to stop.")
 
     try:
-        with sd.InputStream(
-            samplerate=SAMPLE_RATE,
-            blocksize=BLOCK_SIZE,
-            channels=1,
-            callback=audio_callback,
-        ):
-            while True:
-                now = time.monotonic()
+        while True:
+            now = time.monotonic()
+            available_seconds, samples = audio_buffer.snapshot(WINDOW_SECONDS)
+            ready = available_seconds >= WINDOW_SECONDS
+            time_to_update = now - last_update >= UPDATE_INTERVAL
 
-                ready = len(audio_buffer) == audio_buffer.maxlen
-                time_to_update = now - last_update >= UPDATE_INTERVAL
+            if ready and time_to_update:
+                active, rms = is_audio_active(samples)
 
-                if ready and time_to_update:
-                    samples = np.array(audio_buffer, dtype=np.float32)
+                if not active:
+                    print(f"Quiet audio (RMS: {rms:.4f}), " "keeping last tempo")
+                else:
+                    bpm = estimate_tempo(samples)
 
-                    active, rms = is_audio_active(samples)
+                    # Acoustic music doesn't usually go above 160bpm
+                    if bpm > 160:
+                        bpm /= 2
 
-                    if not active:
-                        print(f"Quiet audio (RMS: {rms:.4f}), " "keeping last tempo")
-                    else:
-                        bpm = estimate_tempo(samples)
+                    message, candidate_bpm, candidate_count = update_tempo(
+                        bpm,
+                        tempo_history,
+                        candidate_bpm,
+                        candidate_count,
+                    )
+                    print(message)
 
-                        # Acoustic music doesn't usually go above 160bpm
-                        if bpm > 160:
-                            bpm /= 2
+                last_update = now
 
-                        message, candidate_bpm, candidate_count = update_tempo(
-                            bpm,
-                            tempo_history,
-                            candidate_bpm,
-                            candidate_count,
-                        )
-                        print(message)
-
-                    last_update = now
-
-                sd.sleep(50)
-
+            time.sleep(0.05)
     except KeyboardInterrupt:
         print("\nStopped listening.")
+    finally:
+        receiver.stop()
 
 
 if __name__ == "__main__":
