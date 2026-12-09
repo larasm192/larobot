@@ -3,7 +3,7 @@ from faster_whisper import WhisperModel
 from pathlib import Path
 import time
 
-AUDIO_FILE = Path("separated/htdemucs/ceilings/vocals.wav")
+AUDIO_FILE = Path("src/experiments/stitches.wav")
 MODEL_SIZE = "small"
 
 def main():
