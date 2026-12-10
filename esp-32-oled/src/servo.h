@@ -37,6 +37,7 @@ private:
   static constexpr unsigned long DANCE_PERIOD_MS = 1200;
 
   static constexpr int SERVO_COUNT = 2;
+  static constexpr int WAVE_SERVO_INDEX = 0;
 
   void beginMovement(Mode nextMode, unsigned long currentTime);
   void writeNeutral();
