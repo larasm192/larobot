@@ -231,11 +231,15 @@ def should_estimate_tempo(
     available_seconds,
     window_seconds,
     active,
+    servo_active=False,
+    servo_resume_at=None,
 ):
     """Return whether a complete, active window is ready for inference."""
 
     return (
         active is True
+        and not servo_active
+        and (servo_resume_at is None or now >= servo_resume_at)
         and available_seconds >= window_seconds
         and now - last_tempo_update >= update_interval
     )
@@ -541,6 +545,8 @@ def main(
     inactive_since = None
     bpm_inactive = False
     rms_was_zero = False
+    servo_was_active = False
+    servo_resume_at = None
     if bpm_tracker is None:
         bpm_tracker = BpmTracker()
 
@@ -619,6 +625,17 @@ def main(
                 features["rms"],
                 rms_was_zero,
             )
+            servo_active = sensor_manager.servo_active
+            if servo_active and not servo_was_active:
+                latest_bpm = None
+                raw_bpm = None
+                confidence = None
+                bpm_tracker.reset()
+                tempo_measurements_changed = True
+                servo_resume_at = None
+            elif servo_was_active and not servo_active:
+                servo_resume_at = now + tempo_window_seconds
+            servo_was_active = servo_active
 
             if features["active"]:
                 inactive_since = None
@@ -646,6 +663,8 @@ def main(
                 available,
                 tempo_window_seconds,
                 features["active"],
+                servo_active=servo_active,
+                servo_resume_at=servo_resume_at,
             ):
                 raw_prediction, model_confidence = estimate_tempo(
                     long_audio,

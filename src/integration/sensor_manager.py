@@ -32,6 +32,7 @@ class SensorManager:
 
         self._audio_data = AudioSensorData()
         self._visual_data = VisualSensorData()
+        self._servo_active = False
 
     def update_audio(self, **measurements):
         """Update the latest audio measurements."""
@@ -58,6 +59,19 @@ class SensorManager:
                         f"{group}_timestamp_utc",
                         timestamp_utc,
                     )
+
+    @property
+    def servo_active(self):
+        """Return whether the shared behaviour state has an active servo."""
+
+        with self._lock:
+            return self._servo_active
+
+    def set_servo_active(self, active: bool):
+        """Publish the current servo activity for other pipeline threads."""
+
+        with self._lock:
+            self._servo_active = active
 
     def update_visual(self, **measurements):
         """Update the latest visual measurements."""

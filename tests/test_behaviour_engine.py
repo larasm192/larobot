@@ -40,12 +40,17 @@ def make_snapshot(
 
 
 class BehaviourEngineTests(unittest.TestCase):
-    def test_end_of_song_resets_emotion_and_logs_event(self):
+    def test_end_of_song_is_excited_until_servo_stops(self):
         engine = BehaviourEngine()
 
         with patch(
             "src.integration.behaviour_engine.time.monotonic",
-            side_effect=[0.0, 1.0, 1.0 + END_OF_SONG_QUIET_SECONDS],
+            side_effect=[
+                0.0,
+                1.0,
+                1.0 + END_OF_SONG_QUIET_SECONDS,
+                1.0 + END_OF_SONG_QUIET_SECONDS + DANCE_DURATION_SECONDS,
+            ],
         ):
             engine.update(make_snapshot(1, "joy", 0.9, audio_active=True))
             engine.update(make_snapshot(audio_active=False))
@@ -53,15 +58,38 @@ class BehaviourEngineTests(unittest.TestCase):
                 "src.integration.behaviour_engine",
                 level="INFO",
             ) as captured:
-                transitions = engine.update(make_snapshot(audio_active=False))
+                end_transitions = engine.update(
+                    make_snapshot(audio_active=False)
+                )
+                self.assertEqual(
+                    engine.get_state()["musical_response"],
+                    "excited",
+                )
+                servo_stop_transitions = engine.update(
+                    make_snapshot(audio_active=False)
+                )
 
         self.assertIn("End of song detected", captured.output[0])
         self.assertEqual(engine.get_state()["musical_response"], "listening")
-        self.assertEqual(engine.get_state()["movement_response"], "dancing")
-        self.assertEqual(len(transitions), 1)
-        self.assertEqual(transitions[0]["trigger"], "end_of_song")
-        self.assertEqual(transitions[0]["previous_behaviour"], "happy")
-        self.assertEqual(transitions[0]["new_behaviour"], "listening")
+        self.assertEqual(engine.get_state()["movement_response"], "idle")
+        self.assertEqual(len(end_transitions), 1)
+        self.assertEqual(end_transitions[0]["trigger"], "end_of_song")
+        self.assertEqual(end_transitions[0]["previous_behaviour"], "happy")
+        self.assertEqual(end_transitions[0]["new_behaviour"], "excited")
+        self.assertEqual(len(servo_stop_transitions), 1)
+        self.assertEqual(
+            servo_stop_transitions[0]["trigger"],
+            "servo_motion_complete",
+        )
+        self.assertEqual(
+            servo_stop_transitions[0]["previous_behaviour"],
+            "excited",
+        )
+        self.assertEqual(
+            servo_stop_transitions[0]["new_behaviour"],
+            "listening",
+        )
+        self.assertFalse(engine.servo_active)
 
     def test_dance_starts_after_sustained_quiet_following_audio(self):
         engine = BehaviourEngine()
@@ -292,6 +320,7 @@ class BehaviourEngineTests(unittest.TestCase):
             engine._detection_state.value,
             "SERVO_ACTIVE",
         )
+        self.assertTrue(engine.servo_active)
 
     def test_startup_quiet_does_not_start_dancing(self):
         engine = BehaviourEngine()

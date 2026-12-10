@@ -195,6 +195,37 @@ class TempoPipelineTests(unittest.TestCase):
             )
         )
 
+    def test_estimation_waits_for_servo_to_stop_and_window_to_refresh(self):
+        common = {
+            "last_tempo_update": 0.0,
+            "update_interval": 1.0,
+            "available_seconds": 8.0,
+            "window_seconds": 8.0,
+            "active": True,
+        }
+
+        self.assertFalse(
+            should_estimate_tempo(
+                now=10.0,
+                servo_active=True,
+                **common,
+            )
+        )
+        self.assertFalse(
+            should_estimate_tempo(
+                now=10.0,
+                servo_resume_at=18.0,
+                **common,
+            )
+        )
+        self.assertTrue(
+            should_estimate_tempo(
+                now=18.0,
+                servo_resume_at=18.0,
+                **common,
+            )
+        )
+
     def test_rolling_median_suppresses_isolated_outlier(self):
         tracker = BpmTracker()
         accepted = []

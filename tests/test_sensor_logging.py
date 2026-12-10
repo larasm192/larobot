@@ -63,6 +63,31 @@ class SensorLoggingTests(unittest.TestCase):
         self.assertEqual(behaviours[0], "listening")
         self.assertIn("happy", behaviours)
 
+    def test_logger_publishes_servo_activity_to_shared_sensor_manager(self):
+        manager = SensorManager()
+        stop_event = threading.Event()
+        manager.update_visual(wave_detected=True)
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_file = Path(directory) / "sensor_log.csv"
+            logger_thread = threading.Thread(
+                target=run_sensor_logger,
+                args=(manager, stop_event),
+                kwargs={
+                    "output_file": output_file,
+                    "interval_seconds": 0.01,
+                },
+            )
+            logger_thread.start()
+            deadline = time.monotonic() + 1.0
+            while not manager.servo_active and time.monotonic() < deadline:
+                time.sleep(0.01)
+            stop_event.set()
+            logger_thread.join(timeout=2)
+
+        self.assertFalse(logger_thread.is_alive())
+        self.assertTrue(manager.servo_active)
+
     def test_transition_rows_preserve_each_intermediate_behaviour(self):
         manager = SensorManager()
         behaviour_engine = BehaviourEngine()

@@ -63,6 +63,7 @@ class BehaviourEngine:
         self._dance_until = None
         self._servo_active_since = None
         self._servo_active_until = None
+        self._reset_musical_response_after_servo = False
         self._cooldown_until = None
         self._playback_active_since = None
 
@@ -120,6 +121,12 @@ class BehaviourEngine:
             "overall_behaviour": self.overall_behaviour,
         }
 
+    @property
+    def servo_active(self):
+        """Whether the servo is currently in its active movement window."""
+
+        return self._detection_state is _EndOfSongState.SERVO_ACTIVE
+
     def _update_movement(self, audio, now, transitions):
         if self._detection_state is _EndOfSongState.SERVO_ACTIVE:
             if self._dance_until is not None and now < self._dance_until:
@@ -145,6 +152,15 @@ class BehaviourEngine:
                     f"cooldown {self._cooldown_seconds:.1f}s started"
                 ),
             )
+            if self._reset_musical_response_after_servo:
+                self._reset_musical_response_after_servo = False
+                self.musical_response = "listening"
+                self._record_transition(
+                    "servo motion completed; end-of-song response reset",
+                    "servo_motion_complete",
+                    now,
+                    transitions,
+                )
 
         if self._detection_state is _EndOfSongState.COOLDOWN:
             self.movement_response = "idle"
@@ -206,7 +222,8 @@ class BehaviourEngine:
         if quiet_duration >= END_OF_SONG_QUIET_SECONDS:
             self._dance_until = now + DANCE_DURATION_SECONDS
             self.movement_response = "dancing"
-            self.musical_response = "listening"
+            self.musical_response = "excited"
+            self._reset_musical_response_after_servo = True
             self._candidate_response = None
             self._candidate_count = 0
             _LOGGER.info(

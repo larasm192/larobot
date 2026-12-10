@@ -159,6 +159,9 @@ def run_sensor_logger(
             while not stop_event.is_set():
                 snapshot = sensor_manager.get_snapshot()
                 transitions = behaviour_engine.update(snapshot)
+                sensor_manager.set_servo_active(
+                    behaviour_engine.servo_active
+                )
                 behaviour = behaviour_engine.get_state()
                 signature = _snapshot_signature(snapshot, behaviour)
 
