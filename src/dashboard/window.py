@@ -188,12 +188,11 @@ class LiveMonitorWindow(QWidget):
         self,
         sensor_manager: SensorManager,
         stop_event,
-        confidence_cutoff=0.70,
     ):
         super().__init__()
         self.sensor_manager = sensor_manager
         self.stop_event = stop_event
-        self.state = MonitorState(confidence_cutoff=confidence_cutoff)
+        self.state = MonitorState()
         self._last_camera_frame_time = None
         self._last_preview_frame_id = None
         self._camera_status = None
@@ -601,20 +600,13 @@ class LiveMonitorWindow(QWidget):
             )
             self.bpm_note.setText("No recent tempo estimate")
             self.bpm_note.setStyleSheet(f"color: {_MUTED};")
-        elif view.bpm_reliable:
+        else:
             self.bpm_value.setText(f"{view.bpm:.0f}")
             self.bpm_value.setStyleSheet(
                 f"font-size: 66px; font-weight: 600; color: {_BLUE};"
             )
-            self.bpm_note.setText("BPM · confirmed")
+            self.bpm_note.setText("BPM · live")
             self.bpm_note.setStyleSheet(f"color: {_MUTED};")
-        else:
-            self.bpm_value.setText(f"{view.bpm:.0f}")
-            self.bpm_value.setStyleSheet(
-                f"font-size: 66px; font-weight: 600; color: {_AMBER};"
-            )
-            self.bpm_note.setText("LOW CONFIDENCE · tentative")
-            self.bpm_note.setStyleSheet(f"color: {_AMBER};")
 
         if view.confidence is None:
             self.confidence_label.setText("Confidence  --")

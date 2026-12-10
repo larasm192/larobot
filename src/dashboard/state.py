@@ -26,7 +26,6 @@ class MonitorView:
     active: Optional[bool]
     bpm: Optional[float]
     confidence: Optional[float]
-    bpm_reliable: bool
 
 
 def _finite_number(value):
@@ -39,8 +38,7 @@ def _finite_number(value):
 class MonitorState:
     """Keep bounded graph histories and derive display-ready values."""
 
-    def __init__(self, confidence_cutoff=0.70):
-        self.confidence_cutoff = confidence_cutoff
+    def __init__(self):
         self._started_at = time.monotonic()
         self.rms_history = deque(maxlen=MAX_RMS_SAMPLES)
         self.bpm_history = deque(maxlen=MAX_BPM_SAMPLES)
@@ -98,15 +96,12 @@ class MonitorState:
                 )
                 else None
             )
-            reliable = (
-                self._bpm is not None
-                and self._confidence is not None
-                and self._confidence >= self.confidence_cutoff
-                and feature_timestamp is not None
+            has_fresh_features = (
+                feature_timestamp is not None
                 and now - feature_timestamp <= FEATURE_STALE_SECONDS
             )
             self.bpm_history.append(
-                (tempo_timestamp, self._bpm if reliable else None)
+                (tempo_timestamp, self._bpm if has_fresh_features else None)
             )
 
         self._trim_history(now)
@@ -147,12 +142,6 @@ class MonitorState:
             bpm = self._bpm
             confidence = self._confidence
 
-        bpm_reliable = (
-            bpm is not None
-            and confidence is not None
-            and confidence >= self.confidence_cutoff
-        )
-
         if connection != "LIVE":
             rms = None
             active = None
@@ -166,7 +155,6 @@ class MonitorState:
             active=active,
             bpm=bpm,
             confidence=confidence,
-            bpm_reliable=bpm_reliable,
         )
 
     def _trim_history(self, now):

@@ -29,9 +29,9 @@ from src.integration.sensor_manager import SensorManager
 class MonitorStateTests(unittest.TestCase):
     def setUp(self):
         self.manager = SensorManager()
-        self.state = MonitorState(confidence_cutoff=0.70)
+        self.state = MonitorState()
 
-    def test_live_metrics_and_confident_bpm(self):
+    def test_live_metrics_and_bpm(self):
         self.manager.update_audio(
             rms=0.025,
             active=True,
@@ -47,10 +47,9 @@ class MonitorStateTests(unittest.TestCase):
         self.assertTrue(view.active)
         self.assertEqual(view.bpm, 124.0)
         self.assertEqual(view.confidence, 0.70)
-        self.assertTrue(view.bpm_reliable)
         self.assertEqual(self.state.bpm_history[-1][1], 124.0)
 
-    def test_low_confidence_is_tentative_and_creates_graph_gap(self):
+    def test_low_confidence_bpm_is_displayed_and_added_to_history(self):
         self.manager.update_audio(
             rms=0.02,
             active=True,
@@ -62,8 +61,7 @@ class MonitorStateTests(unittest.TestCase):
         view = self.state.update(snapshot, snapshot.timestamp)
 
         self.assertEqual(view.bpm, 100.0)
-        self.assertFalse(view.bpm_reliable)
-        self.assertIsNone(self.state.bpm_history[-1][1])
+        self.assertEqual(self.state.bpm_history[-1][1], 100.0)
 
     def test_missing_bpm_is_a_graph_gap(self):
         self.manager.update_audio(bpm=None, bpm_confidence=None)
@@ -297,7 +295,7 @@ class DashboardWindowTests(unittest.TestCase):
         self.assertEqual(window.movement_label.text(), "Movement  DANCE")
         window.close()
 
-    def test_low_confidence_and_missing_estimates_are_labelled(self):
+    def test_low_confidence_estimate_is_displayed_and_missing_is_labelled(self):
         manager = SensorManager()
         stop_event = threading.Event()
         manager.update_audio(
@@ -309,8 +307,9 @@ class DashboardWindowTests(unittest.TestCase):
         window = LiveMonitorWindow(manager, stop_event)
 
         self.assertEqual(window.bpm_value.text(), "96")
-        self.assertIn("LOW CONFIDENCE", window.bpm_note.text())
-        self.assertEqual(window.bpm_chart.samples[-1][1], None)
+        self.assertEqual(window.bpm_note.text(), "BPM · live")
+        self.assertEqual(window.bpm_chart.samples[-1][1], 96.0)
+        self.assertEqual(window.confidence_label.text(), "Confidence  69%")
 
         manager.update_audio(bpm=None, bpm_confidence=None)
         window.refresh()
