@@ -17,8 +17,6 @@ void connectWiFi() {
     }
 
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    WiFi.setSleep(false);
-    esp_wifi_set_ps(WIFI_PS_NONE);
 
     Serial.print("Connecting to Wi-Fi");
 
@@ -28,6 +26,7 @@ void connectWiFi() {
     }
     
     WiFi.setSleep(false);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
     esp_wifi_set_ps(WIFI_PS_NONE);
 
     Serial.println("\nWi-Fi connected!");
