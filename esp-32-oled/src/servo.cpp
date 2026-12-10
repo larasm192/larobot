@@ -89,7 +89,20 @@ void ServoController::update(unsigned long currentTime)
   const float phase = static_cast<float>(elapsed % period) / period;
   const int offset = static_cast<int>(
       lroundf(amplitude * sinf(2.0f * PI * phase)));
-  writeAngles(offset);
+  if (mode == Mode::Waving)
+  {
+    for (int index = 0; index < SERVO_COUNT; ++index)
+    {
+      const int angle = index == WAVE_SERVO_INDEX
+                            ? neutralAngles[index] + offset
+                            : neutralAngles[index];
+      writeAngle(index, angle);
+    }
+  }
+  else
+  {
+    writeAngles(offset);
+  }
 }
 
 void ServoController::writeNeutral()
